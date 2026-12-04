@@ -1,0 +1,907 @@
+services:
+  app:
+    image: knowledge-base-core/app:${KB_CORE_VERSION:-0.1.0}
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.app
+      labels:
+        org.opencontainers.image.title: Knowledge Base Core
+      args:
+        - APK_MIRROR_ARG=${APK_MIRROR_ARG:-}
+        - WITH_ANYDOC=${WITH_ANYDOC:-1}
+        # Build metadata reported by /api/v1/system/info.
+        - VERSION_ARG=${VERSION_ARG:-${KB_CORE_VERSION:-0.1.0}}
+        - COMMIT_ID_ARG=${COMMIT_ID_ARG:-}
+        - BUILD_TIME_ARG=${BUILD_TIME_ARG:-}
+    container_name: KB-Core-app
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:8080"
+    volumes:
+      - data-files:/data/files
+      - docreader-tmp:/tmp/docreader:ro
+      - ./config/config.yaml:/app/config/config.yaml
+      # Optional: declarative built-in models. Copy config/builtin_models.yaml.example
+      # to config/builtin_models.yaml, edit it for your deployment, then
+      # uncomment the line below.
+      # - ./config/builtin_models.yaml:/app/config/builtin_models.yaml:ro
+      # Optional: model catalog overlay (extra vendors / model overrides).
+      # Copy config/models.json.example to config/models.json, then
+      # - ./config/models.json:/app/config/models.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    # Source .env so deployment-specific variables (e.g. those referenced by
+    # config/builtin_models.yaml via ${ENV}, or any future feature) reach the
+    # app container without having to be enumerated under `environment:`.
+    #
+    # NOTE: the array form below is used instead of the map form
+    # (env_file: - path: .env, required: false) because the map syntax
+    # requires Docker Compose v2.24+ (Jan 2024) and would break parsing on
+    # older deploys. Copy .env.example to .env before starting.
+    env_file:
+      - .env
+    environment:
+      # ========== 日志 ==========
+      # 日志级别，默认debug
+      - LOG_LEVEL=${LOG_LEVEL:-debug}
+      # 日志文件路径（留空则只输出 stdout）；LLM_DEBUG_LOG 开启时同目录写 llm_debug.log
+      - LOG_PATH=${LOG_PATH:-}
+      # 自定义日志格式模板，必须包含 %msg；显式留空用默认格式，未设置时兼容旧变量
+      - KB_CORE_LOG_FORMAT=${KB_CORE_LOG_FORMAT-${LOG_FORMAT:-}}
+      # LLM 调试日志：true 写 LOG_PATH 同目录 llm_debug.log，或指定路径；留空关闭
+      - LLM_DEBUG_LOG=${LLM_DEBUG_LOG:-false}
+      # ========== 运行时基础 ==========
+      # Gin 运行模式：debug 或 release。
+      - GIN_MODE=${GIN_MODE:-release}
+      # 时区，默认为Asia/Shanghai
+      - TZ=${TZ:-Asia/Shanghai}
+      # 文档处理语言（问题/摘要生成）。优先级：此环境变量（部署级覆盖，非空即生效）
+      # > Accept-Language 请求头 > 内置默认值 (zh-CN)。留空则跟随请求方 Accept-Language。
+      - KB_CORE_LANGUAGE=${KB_CORE_LANGUAGE:-}
+      # 出站拨号超时（Go duration，默认 5s）：模型、连接器等外部端点在此时间内连不上即失败。留空使用默认值。
+      - KB_CORE_OUTBOUND_DIAL_TIMEOUT=${KB_CORE_OUTBOUND_DIAL_TIMEOUT:-}
+      # 启动时自动执行数据库迁移；设为 false 禁用，默认启用
+      - AUTO_MIGRATE=${AUTO_MIGRATE:-true}
+      # ========== 对象存储 - 腾讯云 COS ==========
+      - COS_SECRET_ID=${COS_SECRET_ID:-}
+      - COS_SECRET_KEY=${COS_SECRET_KEY:-}
+      - COS_REGION=${COS_REGION:-}
+      - COS_BUCKET_NAME=${COS_BUCKET_NAME:-}
+      - COS_APP_ID=${COS_APP_ID:-}
+      - COS_PATH_PREFIX=${COS_PATH_PREFIX:-}
+      - COS_TEMP_BUCKET_NAME=${COS_TEMP_BUCKET_NAME:-}
+      - COS_TEMP_REGION=${COS_TEMP_REGION:-}
+
+      - KB_CORE_TENANT_DEFAULT_STORAGE_QUOTA_GB=${KB_CORE_TENANT_DEFAULT_STORAGE_QUOTA_GB:-10}
+      - KB_CORE_TENANT_DEFAULT_STORAGE_QUOTA_MB=${KB_CORE_TENANT_DEFAULT_STORAGE_QUOTA_MB:-0}
+      # 审计日志保留天数（0 禁用清理，默认 90）
+      - KB_CORE_AUDIT_RETENTION_DAYS=${KB_CORE_AUDIT_RETENTION_DAYS:-90}
+      # 数据库设置
+      - DB_DRIVER=${DB_DRIVER:-postgres}
+      - DB_HOST=${DB_HOST:-postgres}
+      - DB_PORT=${DB_PORT:-5432}
+      - DB_USER=${DB_USER:-}
+      - DB_PASSWORD=${DB_PASSWORD:-}
+      - DB_NAME=${DB_NAME:-}
+      - DB_MAX_OPEN_CONNS=${DB_MAX_OPEN_CONNS:-}
+      # SQLite 驱动时使用（DB_DRIVER=sqlite）；postgres 驱动忽略
+      # - DB_PATH=${DB_PATH:-}
+      # ========== Langfuse (optional observability) ==========
+      # Enabled automatically when LANGFUSE_PUBLIC_KEY + LANGFUSE_SECRET_KEY are set.
+      - LANGFUSE_ENABLED=${LANGFUSE_ENABLED:-}
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      - LANGFUSE_RELEASE=${LANGFUSE_RELEASE:-}
+      - LANGFUSE_ENVIRONMENT=${LANGFUSE_ENVIRONMENT:-}
+      - LANGFUSE_FLUSH_AT=${LANGFUSE_FLUSH_AT:-}
+      - LANGFUSE_FLUSH_INTERVAL=${LANGFUSE_FLUSH_INTERVAL:-}
+      - LANGFUSE_QUEUE_SIZE=${LANGFUSE_QUEUE_SIZE:-}
+      - LANGFUSE_REQUEST_TIMEOUT=${LANGFUSE_REQUEST_TIMEOUT:-}
+      - LANGFUSE_SAMPLE_RATE=${LANGFUSE_SAMPLE_RATE:-}
+      - LANGFUSE_DEBUG=${LANGFUSE_DEBUG:-}
+      # 向量库 / 检索引擎
+      - RETRIEVE_DRIVER=${RETRIEVE_DRIVER:-postgres}
+      - ELASTICSEARCH_ADDR=${ELASTICSEARCH_ADDR:-}
+      - ELASTICSEARCH_USERNAME=${ELASTICSEARCH_USERNAME:-}
+      - ELASTICSEARCH_PASSWORD=${ELASTICSEARCH_PASSWORD:-}
+      - ELASTICSEARCH_INDEX=${ELASTICSEARCH_INDEX:-}
+      - QDRANT_HOST=${QDRANT_HOST:-qdrant}
+      - QDRANT_PORT=${QDRANT_PORT:-6334}
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-kbcore_embeddings}
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - QDRANT_USE_TLS=${QDRANT_USE_TLS:-false}
+      - MILVUS_ADDRESS=${MILVUS_ADDRESS:-milvus:19530}
+      - MILVUS_COLLECTION=${MILVUS_COLLECTION:-kbcore_embeddings}
+      - MILVUS_METRIC_TYPE=${MILVUS_METRIC_TYPE:-IP}
+      - MILVUS_USERNAME=${MILVUS_USERNAME:-}
+      - MILVUS_PASSWORD=${MILVUS_PASSWORD:-}
+      - MILVUS_DB_NAME=${MILVUS_DB_NAME:-}
+      # 多向量库并行检索超时（秒，RETRIEVE_DRIVER 含多个驱动时生效）
+      - MULTI_STORE_RETRIEVE_TIMEOUT_SEC=${MULTI_STORE_RETRIEVE_TIMEOUT_SEC:-}
+      # ========== OpenSearch（RETRIEVE_DRIVER=opensearch）==========
+      - OPENSEARCH_ADDR=${OPENSEARCH_ADDR:-}
+      - OPENSEARCH_USERNAME=${OPENSEARCH_USERNAME:-}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-}
+      - OPENSEARCH_INSECURE_SKIP_VERIFY=${OPENSEARCH_INSECURE_SKIP_VERIFY:-false}
+      - OPENSEARCH_INDEX=${OPENSEARCH_INDEX:-}
+      # ========== 腾讯云 VectorDB（RETRIEVE_DRIVER=tencent_vectordb）==========
+      - TENCENT_VECTORDB_ADDR=${TENCENT_VECTORDB_ADDR:-}
+      - TENCENT_VECTORDB_USERNAME=${TENCENT_VECTORDB_USERNAME:-}
+      - TENCENT_VECTORDB_API_KEY=${TENCENT_VECTORDB_API_KEY:-}
+      - TENCENT_VECTORDB_DATABASE=${TENCENT_VECTORDB_DATABASE:-}
+      - TENCENT_VECTORDB_COLLECTION=${TENCENT_VECTORDB_COLLECTION:-}
+      - TENCENT_VECTORDB_REPLICA_NUMBER=${TENCENT_VECTORDB_REPLICA_NUMBER:-}
+      # Docreader 解析调优
+      - DOCREADER_ADDR=${DOCREADER_ADDR:-docreader:50051}
+      - DOCREADER_TRANSPORT=${DOCREADER_TRANSPORT:-grpc}
+      # docreader gRPC TLS / 认证（客户端侧）
+      - GRPC_TLS_ENABLED=${GRPC_TLS_ENABLED:-false}
+      - GRPC_TLS_CERT=${GRPC_TLS_CERT:-}
+      - GRPC_TLS_KEY=${GRPC_TLS_KEY:-}
+      - GRPC_TLS_CA=${GRPC_TLS_CA:-}
+      - GRPC_TLS_SERVER_NAME=${GRPC_TLS_SERVER_NAME:-}
+      - GRPC_AUTH_TOKEN=${GRPC_AUTH_TOKEN:-}
+      - WEAVIATE_HOST=${WEAVIATE_HOST:-}
+      - WEAVIATE_GRPC_ADDRESS=${WEAVIATE_GRPC_ADDRESS:-}
+      - WEAVIATE_SCHEME=${WEAVIATE_SCHEME:-}
+      - WEAVIATE_AUTH_ENABLED=${WEAVIATE_AUTH_ENABLED:-}
+      - WEAVIATE_API_KEY=${WEAVIATE_API_KEY:-}
+      - DORIS_ADDR=${DORIS_ADDR:-}
+      - DORIS_HTTP_PORT=${DORIS_HTTP_PORT:-}
+      - DORIS_DATABASE=${DORIS_DATABASE:-}
+      - DORIS_USERNAME=${DORIS_USERNAME:-}
+      - DORIS_PASSWORD=${DORIS_PASSWORD:-}
+      - DORIS_TABLE_PREFIX=${DORIS_TABLE_PREFIX:-}
+      - DORIS_COMPAT_MODE=${DORIS_COMPAT_MODE:-}
+      # ========== 文件存储 ==========
+      - STORAGE_TYPE=${STORAGE_TYPE:-local}
+      # 允许用户使用的存储类型白名单（逗号分隔，留空允许全部）
+      - STORAGE_ALLOW_LIST=${STORAGE_ALLOW_LIST:-}
+      - LOCAL_STORAGE_BASE_DIR=${LOCAL_STORAGE_BASE_DIR:-/data/files}
+      # 本地存储路径前缀（legacy 回填用，一般留空）
+      - LOCAL_STORAGE_PATH_PREFIX=${LOCAL_STORAGE_PATH_PREFIX:-}
+      - AUTO_RECOVER_DIRTY=${AUTO_RECOVER_DIRTY:-true}
+      # ----- MinIO（STORAGE_TYPE=minio）-----
+      - MINIO_ENDPOINT=${MINIO_ENDPOINT:-minio:9000}
+      - MINIO_ACCESS_KEY_ID=${MINIO_ACCESS_KEY_ID:-minioadmin}
+      - MINIO_SECRET_ACCESS_KEY=${MINIO_SECRET_ACCESS_KEY:-minioadmin}
+      - MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME:-}
+      - MINIO_PATH_PREFIX=${MINIO_PATH_PREFIX:-}
+      - MINIO_USE_SSL=${MINIO_USE_SSL:-false}
+      # ----- 火山引擎 TOS（STORAGE_TYPE=tos）-----
+      - TOS_ENDPOINT=${TOS_ENDPOINT:-}
+      - TOS_REGION=${TOS_REGION:-}
+      - TOS_ACCESS_KEY=${TOS_ACCESS_KEY:-}
+      - TOS_SECRET_KEY=${TOS_SECRET_KEY:-}
+      - TOS_BUCKET_NAME=${TOS_BUCKET_NAME:-}
+      - TOS_PATH_PREFIX=${TOS_PATH_PREFIX:-}
+      - TOS_TEMP_BUCKET_NAME=${TOS_TEMP_BUCKET_NAME:-}
+      - TOS_TEMP_REGION=${TOS_TEMP_REGION:-}
+      # ----- AWS S3（STORAGE_TYPE=s3）-----
+      - S3_ENDPOINT=${S3_ENDPOINT:-}
+      - S3_REGION=${S3_REGION:-}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:-}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:-}
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME:-}
+      - S3_PATH_PREFIX=${S3_PATH_PREFIX:-knowledge-base-core/}
+      - S3_USE_SSL=${S3_USE_SSL:-true}
+      - S3_FORCE_PATH_STYLE=${S3_FORCE_PATH_STYLE:-false}
+      # ----- 华为云 OBS（STORAGE_TYPE=obs）-----
+      - OBS_ENDPOINT=${OBS_ENDPOINT:-}
+      - OBS_REGION=${OBS_REGION:-}
+      - OBS_ACCESS_KEY=${OBS_ACCESS_KEY:-}
+      - OBS_SECRET_KEY=${OBS_SECRET_KEY:-}
+      - OBS_BUCKET_NAME=${OBS_BUCKET_NAME:-}
+      - OBS_PATH_PREFIX=${OBS_PATH_PREFIX:-knowledge-base-core/}
+      - OBS_USE_SSL=${OBS_USE_SSL:-true}
+      - OBS_PROXY_DOMAIN=${OBS_PROXY_DOMAIN:-}
+      # ----- 阿里云 OSS（STORAGE_TYPE=oss）-----
+      - OSS_ENDPOINT=${OSS_ENDPOINT:-}
+      - OSS_REGION=${OSS_REGION:-}
+      - OSS_ACCESS_KEY=${OSS_ACCESS_KEY:-}
+      - OSS_SECRET_KEY=${OSS_SECRET_KEY:-}
+      - OSS_BUCKET_NAME=${OSS_BUCKET_NAME:-}
+      - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-knowledge-base-core/}
+      - OSS_TEMP_BUCKET_NAME=${OSS_TEMP_BUCKET_NAME:-}
+      - OSS_TEMP_REGION=${OSS_TEMP_REGION:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      # Ollama 不可用时仅告警不阻断（true 时生效）
+      - OLLAMA_OPTIONAL=${OLLAMA_OPTIONAL:-true}
+      # 批量 embedding 大小
+      - BATCH_EMBED_SIZE=${BATCH_EMBED_SIZE:-}
+      # VLM 单次 HTTP 请求超时（秒，默认 180）
+      - VLM_HTTP_TIMEOUT_SECONDS=${VLM_HTTP_TIMEOUT_SECONDS:-}
+      # VLM 单次请求的补全 token 预算（默认 5000）
+      - VLM_MAX_TOKENS=${VLM_MAX_TOKENS:-}
+      # LLM 流原始转储（排查上下文问题；1 启用，默认目录 ~/.knowledge-base-core/investigate/llm-stream）
+      - KB_CORE_LLM_STREAM_RAW_DUMP=${KB_CORE_LLM_STREAM_RAW_DUMP:-}
+      - KB_CORE_LLM_STREAM_RAW_DUMP_DIR=${KB_CORE_LLM_STREAM_RAW_DUMP_DIR:-}
+      - REDIS_ADDR=${REDIS_ADDR:-redis:6379}
+      - REDIS_USERNAME=${REDIS_USERNAME:-}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_DB=${REDIS_DB:-}
+      # Redis TLS（托管 Redis 加密传输；REDIS_USE_TLS=true 时生效，详见 .env.example）
+      - REDIS_TLS_SERVER_NAME=${REDIS_TLS_SERVER_NAME:-}
+      - REDIS_TLS_INSECURE_SKIP_VERIFY=${REDIS_TLS_INSECURE_SKIP_VERIFY:-}
+      # Redis 频道命名空间后缀（多部署共享同一 Redis 时隔离用）
+      - KB_CORE_REDIS_NAMESPACE=${KB_CORE_REDIS_NAMESPACE:-}
+      # Asynq 客户端 Redis 读写超时（毫秒，默认 500）
+      - KB_CORE_REDIS_OP_TIMEOUT_MS=${KB_CORE_REDIS_OP_TIMEOUT_MS:-}
+      # 知识图谱唯一开关是 NEO4J_ENABLE（见下方）。ENABLE_GRAPH_RAG 自 v0.1.6 起已被
+      # NEO4J_ENABLE 取代，Go 主应用不再读取，此处不再透传。
+      - NEO4J_ENABLE=${NEO4J_ENABLE:-}
+      - NEO4J_URI=${NEO4J_URI:-bolt://neo4j:7687}
+      - NEO4J_USERNAME=${NEO4J_USERNAME:-neo4j}
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-password}
+      # 数据库中 API Key 等敏感字段落盘加密的 AES-256 主密钥（必须为 32 字节）。
+      # 加密范围：tenants.api_key、模型 API key、向量库凭证、web search provider key、
+      # 需重新填写）。生产环境必须显式设置且妥善保管，丢失则所有加密数据不可恢复。
+      # （TENANT_AES_KEY / CRYPTO_MASTER_KEY / CRYPTO_SALT 已废弃：v0.4.0 起加密统一
+      #   改用 SYSTEM_AES_KEY，Go 主应用不再读取这三个变量。）
+      - SYSTEM_AES_KEY=${SYSTEM_AES_KEY:-}
+      - SYSTEM_SIGNING_KEY=${SYSTEM_SIGNING_KEY:-}
+      - SSRF_WHITELIST=${SSRF_WHITELIST:-}
+      # 保留原始 URL 的图片域名白名单（逗号分隔，不替换为 provider://）
+      - IMAGE_HOST_KEEP_URL=${IMAGE_HOST_KEEP_URL:-}
+      # Always allow the bundled vector stores and
+      # the default MinIO storage host (compose service names). User-controlled
+      # endpoints are SSRF-validated and these private docker-network hosts
+      # would otherwise be rejected; whitelisting them keeps the
+      # out-of-box experience. Merged on top of SSRF_WHITELIST so user
+      # overrides don't clobber it. (postgres is intentionally NOT listed: it
+      # is not a user-registerable vector store, and whitelisting the app's own
+      # DB host would skip the 5432 port block.)
+      # doris-be: Stream Load follows FE→BE redirects that must receive Basic
+      # credentials on whitelisted BE hosts.
+      - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-qdrant,milvus,weaviate,doris-fe,doris-be,minio}
+      # 仅允许白名单出站（默认关闭）。开启前请把所有需要访问的地址加入白名单，
+      - SSRF_DNS_WHITELIST_ONLY=${SSRF_DNS_WHITELIST_ONLY:-}
+      - CONCURRENCY_POOL_SIZE=${CONCURRENCY_POOL_SIZE:-5}
+      # File size limit (in MB)
+      - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-50}
+      # 文档处理任务总超时（Go duration，默认 2h）
+      - KB_CORE_DOCUMENT_PROCESS_TIMEOUT=${KB_CORE_DOCUMENT_PROCESS_TIMEOUT:-}
+      # 单次 DocReader RPC 超时（默认 30m，须小于上一项）
+      - KB_CORE_DOCREADER_CALL_TIMEOUT=${KB_CORE_DOCREADER_CALL_TIMEOUT:-}
+      # 自建 PaddleOCR-VL HTTP 请求超时（Go duration，默认 1000s）
+      - KB_CORE_PADDLEOCR_VL_TIMEOUT=${KB_CORE_PADDLEOCR_VL_TIMEOUT:-}
+      # 自建 MinerU 单次解析超时（Go duration，默认 1000s）
+      - KB_CORE_MINERU_TIMEOUT=${KB_CORE_MINERU_TIMEOUT:-}
+      # MinerU 云端每个批次/分片轮询解析结果的最长时间（Go duration，默认 30m）
+      - KB_CORE_MINERU_CLOUD_TIMEOUT=${KB_CORE_MINERU_CLOUD_TIMEOUT:-}
+      # MinerU Cloud / 自建 V1 结果 ZIP 中引用图片的解压总字节上限（默认 512 MiB）
+      - KB_CORE_MINERU_MAX_IMAGE_BYTES=${KB_CORE_MINERU_MAX_IMAGE_BYTES:-}
+      # PaddleOCR-VL 云端轮询解析结果的最长时间（Go duration，默认 600s）
+      - KB_CORE_PADDLEOCR_VL_CLOUD_TIMEOUT=${KB_CORE_PADDLEOCR_VL_CLOUD_TIMEOUT:-}
+      # 知识库巡检回收（回收卡在 processing 的脏数据；false 禁用，不建议）
+      - KB_CORE_HOUSEKEEPING_ENABLED=${KB_CORE_HOUSEKEEPING_ENABLED:-}
+      - KB_CORE_ASYNQ_CORE_CONCURRENCY=${KB_CORE_ASYNQ_CORE_CONCURRENCY:-8}
+      - KB_CORE_ASYNQ_POSTPROCESS_CONCURRENCY=${KB_CORE_ASYNQ_POSTPROCESS_CONCURRENCY:-2}
+      - KB_CORE_ASYNQ_ENRICHMENT_CONCURRENCY=${KB_CORE_ASYNQ_ENRICHMENT_CONCURRENCY:-12}
+      - KB_CORE_ASYNQ_MAINTENANCE_CONCURRENCY=${KB_CORE_ASYNQ_MAINTENANCE_CONCURRENCY:-4}
+      - KB_CORE_ASYNQ_SHARED_CONCURRENCY=${KB_CORE_ASYNQ_SHARED_CONCURRENCY:-6}
+      - KB_CORE_WIKI_ASYNQ_CONCURRENCY=${KB_CORE_WIKI_ASYNQ_CONCURRENCY:-8}
+      - KB_CORE_MODEL_MAX_CONCURRENCY=${KB_CORE_MODEL_MAX_CONCURRENCY:-32}
+      - APK_MIRROR_ARG=${APK_MIRROR_ARG:-}
+      # 已废弃：解析模式改在数据源编辑页按数据源配置（默认 blocks）。此变量仅在
+      # 数据源未配置 parse_mode 时回退读取并打印弃用警告，后续版本将移除。
+      - FEISHU_DOCX_PARSE_MODE=${FEISHU_DOCX_PARSE_MODE:-}
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      docreader:
+        condition: service_healthy
+    networks:
+      - kb-core-network
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  docreader:
+    image: knowledge-base-core/docreader:${KB_CORE_VERSION:-0.1.0}
+    pull_policy: never
+    init: true
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.docreader
+      labels:
+        org.opencontainers.image.title: Knowledge Base Core
+      args:
+        - APT_MIRROR=${APT_MIRROR:-}
+        - PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST:-}
+        - PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST=${PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST:-}
+        - VERSION_ARG=${DOCREADER_VERSION:-${KB_CORE_VERSION:-0.1.0}}
+        - COMMIT_ID_ARG=${DOCREADER_COMMIT_ID:-unknown}
+    container_name: KB-Core-docreader
+    # docreader gRPC ships without auth/TLS and is only consumed by the app
+    # container over the kb-core-network (DOCREADER_ADDR defaults to
+    # docreader:50051), so we don't publish 50051 to the host. `expose` keeps
+    # the port reachable inside the compose network for documentation only.
+    # If you need to call docreader from outside the host (e.g. for debugging),
+    # add a `ports:` entry locally, preferably bound to 127.0.0.1.
+    expose:
+      - "50051"
+    volumes:
+      - docreader-tmp:/tmp/docreader
+    environment:
+      # ========== 基础 ==========
+      - TZ=${TZ:-Asia/Shanghai}
+      - LOG_LEVEL=${LOG_LEVEL:-}
+      - DOCREADER_IMAGE_OUTPUT_DIR=/tmp/docreader
+      - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-}
+      # docreader 对外 HTTP 抓取的 SSRF 白名单（逗号分隔；与 app 共用同名变量）
+      - SSRF_WHITELIST=${SSRF_WHITELIST:-}
+      - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-}
+      - SSRF_DNS_WHITELIST_ONLY=${SSRF_DNS_WHITELIST_ONLY:-}
+      # ========== gRPC 服务端 TLS / 认证 ==========
+      - GRPC_TLS_ENABLED=${GRPC_TLS_ENABLED:-false}
+      - GRPC_TLS_CERT=${GRPC_TLS_CERT:-}
+      - GRPC_TLS_KEY=${GRPC_TLS_KEY:-}
+      - GRPC_TLS_CA=${GRPC_TLS_CA:-}
+      - GRPC_TLS_SERVER_NAME=${GRPC_TLS_SERVER_NAME:-}
+      # true 时强制要求客户端证书（mTLS）
+      - GRPC_MTLS_REQUIRE_CLIENT_CERT=${GRPC_MTLS_REQUIRE_CLIENT_CERT:-false}
+      - GRPC_AUTH_TOKEN=${GRPC_AUTH_TOKEN:-}
+      # ========== gRPC 服务参数 ==========
+      - DOCREADER_GRPC_MAX_WORKERS=${DOCREADER_GRPC_MAX_WORKERS:-4}
+      - DOCREADER_GRPC_MAX_FILE_SIZE_MB=${DOCREADER_GRPC_MAX_FILE_SIZE_MB:-${MAX_FILE_SIZE_MB:-50}}
+      - DOCREADER_GRPC_PORT=${DOCREADER_GRPC_PORT:-50051}
+      # Optional RapidOCR subprocesses, independent of ordinary parser RPCs.
+      - DOCREADER_PREPROCESS_MAX_WORKERS=${DOCREADER_PREPROCESS_MAX_WORKERS:-1}
+      - DOCREADER_PREPROCESS_TIMEOUT_SECONDS=${DOCREADER_PREPROCESS_TIMEOUT_SECONDS:-30}
+      - DOCREADER_PREPROCESS_THREADS=${DOCREADER_PREPROCESS_THREADS:-2}
+      - DOCREADER_PREPROCESS_MEMORY_MB=${DOCREADER_PREPROCESS_MEMORY_MB:-2048}
+      - DOCREADER_PREPROCESS_MAX_PIXELS=${DOCREADER_PREPROCESS_MAX_PIXELS:-16000000}
+      - DOCREADER_PREPROCESS_MAX_EDGE=${DOCREADER_PREPROCESS_MAX_EDGE:-2000}
+      - DOCREADER_PREPROCESS_PROBE_EDGE=${DOCREADER_PREPROCESS_PROBE_EDGE:-2000}
+      # ========== 解析通用 ==========
+      - DOCREADER_DOCX_MAX_PAGES=${DOCREADER_DOCX_MAX_PAGES:-0}
+      - DOCREADER_MARKITDOWN_MAX_WORKERS=${DOCREADER_MARKITDOWN_MAX_WORKERS:-1}
+      # 上传的 HTML 文件是否只索引正文（trafilatura 抽取，抽取不足时回退整页转换）。
+      # 默认 false = 整页转换（导航/侧栏/页脚也会进索引），升级后行为不变。
+      - DOCREADER_HTML_MAIN_CONTENT=${DOCREADER_HTML_MAIN_CONTENT:-false}
+      # ========== XLSX / Excel ==========
+      # 按显示格式物化百分比单元格：Excel 的百分比是显示格式而非存储值，单元格实存
+      # 0.6112 靠 "0.00%" 渲染成 61.12%，而 pandas/openpyxl 只读到分数，报表里的
+      # 61.12% 会变成 0.6112（100 倍偏差）。开启后该单元格变成字面量文本 "61.12%"。
+      # 默认 false：开启会使单元格由数值变为字符串，改变下游排序/计算看到的内容，
+      # 存量部署行为保持不变。单次上传可用 parser_engine_overrides.xlsx_percent_as_text 覆盖。
+      - DOCREADER_XLSX_PERCENT_AS_TEXT=${DOCREADER_XLSX_PERCENT_AS_TEXT:-false}
+      # 同一行有 >= N 个显式百分比格式单元格时，把该行漏标格式的 0<|v|<1 数字也按百分比
+      # 处理（源文件偶有漏刷格式的格子）。仅在上一开关开启时生效；0=关闭（默认）。
+      - DOCREADER_XLSX_PCT_ROW_HINT_MIN=${DOCREADER_XLSX_PCT_ROW_HINT_MIN:-0}
+      # 页面摆正（OCR 前的几何预处理）的阈值：留空即用 17 张图上调好的默认值，
+      # 只有为了复现某次调试才需要覆盖；生效的一组会打在预处理子进程的启动日志里。
+      - KB_CORE_PREPROCESS_PAD=${KB_CORE_PREPROCESS_PAD:-}
+      - KB_CORE_PREPROCESS_MIN_SCORE=${KB_CORE_PREPROCESS_MIN_SCORE:-}
+      - KB_CORE_PREPROCESS_ANG_TOL=${KB_CORE_PREPROCESS_ANG_TOL:-}
+      - KB_CORE_PREPROCESS_SIZE_MIN=${KB_CORE_PREPROCESS_SIZE_MIN:-}
+      - KB_CORE_PREPROCESS_QUAD_TOL=${KB_CORE_PREPROCESS_QUAD_TOL:-}
+      # 出站 HTTP/HTTPS 代理（抓取网页 / 远程图片时）
+      - DOCREADER_EXTERNAL_HTTP_PROXY=${DOCREADER_EXTERNAL_HTTP_PROXY:-}
+      - DOCREADER_EXTERNAL_HTTPS_PROXY=${DOCREADER_EXTERNAL_HTTPS_PROXY:-}
+      # ========== OpenDataLoader hybrid ==========
+      - DOCREADER_ODL_MAX_WORKERS=${DOCREADER_ODL_MAX_WORKERS:-1}
+      - DOCREADER_ODL_HYBRID=${DOCREADER_ODL_HYBRID:-off}
+      - DOCREADER_ODL_HYBRID_URL=${DOCREADER_ODL_HYBRID_URL:-http://odl-hybrid:5002}
+      - DOCREADER_ODL_HYBRID_MODE=${DOCREADER_ODL_HYBRID_MODE:-auto}
+      - DOCREADER_ODL_HYBRID_FALLBACK=${DOCREADER_ODL_HYBRID_FALLBACK:-false}
+      - DOCREADER_ODL_MARKDOWN_WITH_HTML=${DOCREADER_ODL_MARKDOWN_WITH_HTML:-false}
+      # ========== PDF 渲染 ==========
+      - DOCREADER_PDF_RENDER_MAX_WORKERS=${DOCREADER_PDF_RENDER_MAX_WORKERS:-1}
+      # 单个 PDF 内部扫描页渲染并行进程数（pdfium 非线程安全）。留空走代码默认 min(4,cpu)，
+      # 避免在低核容器上过度并行（写死数值会覆盖 CPU 感知逻辑）。
+      - DOCREADER_PDF_RENDER_PARALLELISM=${DOCREADER_PDF_RENDER_PARALLELISM:-}
+      - DOCREADER_PDF_RENDER_DPI=${DOCREADER_PDF_RENDER_DPI:-200}
+      # JPEG 质量（代码默认 85；compose 此前误写 90，已对齐）
+      - DOCREADER_PDF_JPEG_QUALITY=${DOCREADER_PDF_JPEG_QUALITY:-85}
+      # 渲染页图最大长边像素（防超大页撑爆 gRPC 消息上限；密集中文建议 >=1600）
+      - DOCREADER_PDF_RENDER_MAX_EDGE=${DOCREADER_PDF_RENDER_MAX_EDGE:-2000}
+      # 强制 PDF 全页按扫描件解析（文本层差但可 OCR 时；速度/成本上升）
+      - DOCREADER_PDF_FORCE_SCANNED=${DOCREADER_PDF_FORCE_SCANNED:-false}
+      # ========== PDF 版式 / 文本调优 ==========
+      # glyph 间距超过 median 字宽的多少倍时插空格（默认 0.4）
+      - DOCREADER_PDF_WORD_GAP_WIDTH_RATIO=${DOCREADER_PDF_WORD_GAP_WIDTH_RATIO:-0.4}
+      # 丢弃窄边栏（arXiv 侧栏）的页宽比例阈值（默认 0.12）
+      - DOCREADER_PDF_MARGIN_COL_WIDTH_RATIO=${DOCREADER_PDF_MARGIN_COL_WIDTH_RATIO:-0.12}
+      - DOCREADER_PDF_MIN_HEADING_LINE_CHARS=${DOCREADER_PDF_MIN_HEADING_LINE_CHARS:-8}
+      # 清理 U+FFFE/软连字符、剥离矢量图轴文字、图表区按 JPEG 渲染
+      - DOCREADER_PDF_SANITIZE_TEXT=${DOCREADER_PDF_SANITIZE_TEXT:-true}
+      - DOCREADER_PDF_STRIP_CHART_DEBRIS=${DOCREADER_PDF_STRIP_CHART_DEBRIS:-true}
+      - DOCREADER_PDF_RENDER_VECTOR_FIGURES=${DOCREADER_PDF_RENDER_VECTOR_FIGURES:-true}
+      - DOCREADER_PDF_DETECT_HEADINGS=${DOCREADER_PDF_DETECT_HEADINGS:-}
+      - DOCREADER_PDF_LAYOUT_ORDERING=${DOCREADER_PDF_LAYOUT_ORDERING:-}
+      - DOCREADER_PDF_FILTER_HIDDEN_TEXT=${DOCREADER_PDF_FILTER_HIDDEN_TEXT:-}
+      # 扫描件判定：图片面积占比 >= 此值视为扫描页（默认留空走代码默认）
+      - DOCREADER_PDF_SCAN_IMAGE_RATIO=${DOCREADER_PDF_SCAN_IMAGE_RATIO:-}
+      - DOCREADER_PDF_SCAN_MIN_CHARS=${DOCREADER_PDF_SCAN_MIN_CHARS:-}
+      # 嵌入图片抽取
+      - DOCREADER_PDF_EXTRACT_EMBEDDED_IMAGES=${DOCREADER_PDF_EXTRACT_EMBEDDED_IMAGES:-}
+      - DOCREADER_PDF_EMBED_MIN_PIXELS=${DOCREADER_PDF_EMBED_MIN_PIXELS:-}
+      - DOCREADER_PDF_EMBED_MIN_AREA_RATIO=${DOCREADER_PDF_EMBED_MIN_AREA_RATIO:-}
+      - DOCREADER_PDF_EMBED_REPEAT_PAGE_FRAC=${DOCREADER_PDF_EMBED_REPEAT_PAGE_FRAC:-}
+      - DOCREADER_PDF_EMBED_MAX_IMAGES=${DOCREADER_PDF_EMBED_MAX_IMAGES:-}
+      # 图表区识别
+      - DOCREADER_PDF_MIN_CHART_REGION_AREA=${DOCREADER_PDF_MIN_CHART_REGION_AREA:-}
+      - DOCREADER_PDF_MIN_CHART_REGION_CHARS=${DOCREADER_PDF_MIN_CHART_REGION_CHARS:-}
+      - DOCREADER_PDF_MAX_CHART_REGION_AREA=${DOCREADER_PDF_MAX_CHART_REGION_AREA:-}
+      - DOCREADER_PDF_MAX_FIGURE_HEIGHT_RATIO=${DOCREADER_PDF_MAX_FIGURE_HEIGHT_RATIO:-}
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=localhost:50051"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - kb-core-network
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # OpenDataLoader hybrid backend (optional). Default --no-ocr (no EasyOCR/libGL).
+  # Local build only — not published to Docker Hub; use --profile odl-hybrid --build.
+  odl-hybrid:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.odl-hybrid
+    image: knowledge-base-core-odl-hybrid:local
+    container_name: KB-Core-odl-hybrid
+    profiles:
+      - odl-hybrid
+    expose:
+      - "5002"
+    environment:
+      - ODL_HYBRID_EXTRA_ARGS=${ODL_HYBRID_EXTRA_ARGS:---no-ocr}
+    networks:
+      - kb-core-network
+    restart: unless-stopped
+
+  postgres:
+    image: paradedb/paradedb:v0.25.11-pg17
+    container_name: KB-Core-postgres
+    environment:
+      - POSTGRES_USER=${DB_USER}
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_DB=${DB_NAME}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - kb-core-network
+    healthcheck:
+      # The bootstrap server accepts Unix-socket connections only.
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 10s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    # 添加停机时的优雅退出时间
+    stop_grace_period: 1m
+
+  redis:
+    volumes:
+      - redis-data:/data
+    image: redis:7.0-alpine
+    container_name: KB-Core-redis
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    healthcheck:
+      test: ["CMD-SHELL", 'test "$$(redis-cli ping)" = PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: always
+    networks:
+      - kb-core-network
+
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    container_name: KB-Core-minio
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ACCESS_KEY_ID:-minioadmin}
+      - MINIO_ROOT_PASSWORD=${MINIO_SECRET_ACCESS_KEY:-minioadmin}
+    command: server --console-address ":9001" /data
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - kb-core-network
+    profiles:
+      - minio
+
+  neo4j:
+    image: neo4j:2025.10.1
+    container_name: KB-Core-neo4j
+    volumes:
+      - neo4j-data:/data
+    environment:
+      - NEO4J_AUTH=${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:-password}
+      - NEO4J_apoc_export_file_enabled=true
+      - NEO4J_apoc_import_file_enabled=true
+      - NEO4J_apoc_import_file_use__neo4j__config=true
+      - NEO4JLABS_PLUGINS=["apoc"]
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:7474/"]
+      interval: 10s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: always
+    networks:
+      - kb-core-network
+    profiles:
+      - neo4j
+
+  qdrant:
+    image: qdrant/qdrant:v1.16.2
+    container_name: KB-Core-qdrant
+    ports:
+      - "${QDRANT_REST_PORT:-6333}:6333"
+      - "${QDRANT_PORT:-6334}:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - kb-core-network
+    restart: unless-stopped
+    profiles:
+      - qdrant
+
+  milvus:
+    image: milvusdb/milvus:v2.6.11
+    container_name: KB-Core-milvus
+    security_opt:
+      - seccomp:unconfined
+    command: ["milvus", "run", "standalone"]
+    environment:
+      - ETCD_USE_EMBED=true
+      - ETCD_DATA_DIR=/var/lib/milvus/etcd
+      - COMMON_STORAGETYPE=local
+      - DEPLOY_MODE=STANDALONE
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      start_period: 90s
+      timeout: 20s
+      retries: 3
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+    volumes:
+      - milvus_data:/var/lib/milvus
+    networks:
+      - kb-core-network
+    restart: unless-stopped
+    profiles:
+      - milvus
+
+  weaviate:
+    image: semitechnologies/weaviate:1.28.4
+    container_name: KB-Core-weaviate
+    environment:
+      - PERSISTENCE_DATA_PATH=/var/lib/weaviate
+      - CLUSTER_HOSTNAME=node1
+      - DEFAULT_VECTORIZER_MODULE=none
+      - ENABLE_MODULES=none
+      - AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=true
+      - CLUSTER_GOSSIP_BIND_PORT=7000
+      - CLUSTER_DATA_BIND_PORT=7001
+      - RAFT_BOOTSTRAP_EXPECT=1
+    ports:
+      - "9035:8080"
+      - "50052:50051"
+    volumes:
+      - weaviate_data:/var/lib/weaviate
+    networks:
+      - kb-core-network
+    restart: unless-stopped
+    profiles:
+      - weaviate
+
+  # ---------------------------------------------------------------------------
+  # Apache Doris 4.1（FE + BE 单实例 standalone 部署，opt-in via `--profile doris`）
+  #
+  # 版本要求：必须 >= 3.0（HNSW ANN 索引、cosine_distance_approximate、
+  # Stream Load partial_columns）。本 compose 使用 4.1 官方稳定 tag。
+  #
+  # 端口说明：
+  #   - 9030 (FE MySQL)：Knowledge Base Core 主链路读写、SQL 查询都走此端口。
+  #   - 8030 (FE HTTP)：Stream Load partial update 入口。
+  #   - 8040 (BE)     ：BE 心跳与数据传输；FE 会把 stream load 重定向到 BE。
+  #
+  # 启用方式：
+  #   docker compose --profile doris up -d
+  #
+  # 数据持久化在 doris_fe_data / doris_be_data 卷中。
+  # ---------------------------------------------------------------------------
+  doris-fe:
+    image: apache/doris:fe-4.1.0
+    container_name: KB-Core-doris-fe
+    hostname: doris-fe
+    environment:
+      - FE_SERVERS=fe1:doris-fe:9010
+      - FE_ID=1
+    ports:
+      - "${DORIS_FE_HTTP_PORT:-8030}:8030"
+      - "${DORIS_FE_MYSQL_PORT:-9030}:9030"
+    volumes:
+      - doris_fe_meta:/opt/apache-doris/fe/doris-meta
+      - doris_fe_log:/opt/apache-doris/fe/log
+    networks:
+      - kb-core-network
+    restart: unless-stopped
+    profiles:
+      - doris
+
+  doris-be:
+    image: apache/doris:be-4.1.0
+    container_name: KB-Core-doris-be
+    hostname: doris-be
+    environment:
+      - FE_SERVERS=fe1:doris-fe:9010
+      - BE_ADDR=doris-be:9050
+    depends_on:
+      - doris-fe
+    ports:
+      - "${DORIS_BE_HTTP_PORT:-8040}:8040"
+    volumes:
+      - doris_be_storage:/opt/apache-doris/be/storage
+      - doris_be_log:/opt/apache-doris/be/log
+    networks:
+      - kb-core-network
+    restart: unless-stopped
+    profiles:
+      - doris
+
+  # ---------------------------------------------------------------------------
+  # Langfuse 自建可观测栈 (opt-in via `--profile langfuse`)
+  #
+  # 为了最小化资源占用，Langfuse 会复用 Knowledge Base Core 已有的 postgres 和 redis：
+  #   - postgres：在 KB-Core-postgres 中创建独立的 "langfuse" 数据库
+  #   - redis  ：复用 KB-Core-redis 的 DB 1（Knowledge Base Core 自己用 DB 0）
+  # 需要新增的只有 Langfuse 应用自身 + ClickHouse（OLAP）+ 专用 MinIO（事件/媒体 S3）。
+  #
+  # 启用方式：
+  #   docker compose --profile langfuse up -d
+  # 启用后：
+  #   1. Langfuse UI: http://localhost:3000 （首次访问注册管理员并在 Settings → API Keys 生成 key）
+  #   2. 在 .env 里把 LANGFUSE_HOST 改成 http://langfuse-web:3000（容器间通信）
+  #      并填入刚生成的 LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY
+  #   3. 重启 app 容器：docker compose up -d app
+  # 相关默认密码已写成占位符，生产部署务必用 openssl rand 重新生成！
+  # ---------------------------------------------------------------------------
+
+  # 一次性初始化脚本：在已有的 KB-Core-postgres 里创建 langfuse 数据库（幂等，数据库已存在则跳过）
+  # 复用 KB-Core-postgres 的 ParadeDB 镜像，避免多拉一个 postgres 镜像
+  langfuse-db-init:
+    image: paradedb/paradedb:v0.25.11-pg17
+    container_name: KB-Core-langfuse-db-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${DB_PASSWORD}
+    # ${LANGFUSE_DB_NAME:-langfuse} / ${DB_USER} 由 compose 解析成字面量后再传给 shell；
+    # 脚本中需要 shell 自己展开的变量（无）一律用 $$ 转义。
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "[langfuse-db-init] ensuring database '${LANGFUSE_DB_NAME:-langfuse}' exists in KB-Core-postgres..."
+        # 先刷新现有库的 collation（镜像 ICU 2.36 与宿主 2.41 不匹配时必须做），否则 CREATE DATABASE 会失败
+        psql -h postgres -U ${DB_USER} -d postgres -v ON_ERROR_STOP=0 -c "ALTER DATABASE template1 REFRESH COLLATION VERSION;" >/dev/null 2>&1 || true
+        psql -h postgres -U ${DB_USER} -d postgres -v ON_ERROR_STOP=0 -c "ALTER DATABASE postgres REFRESH COLLATION VERSION;" >/dev/null 2>&1 || true
+        # 幂等创建：已存在则跳过；不存在则从 template0 克隆（template0 永远不会有 collation 漂移）
+        if psql -h postgres -U ${DB_USER} -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${LANGFUSE_DB_NAME:-langfuse}'" | grep -q 1; then
+          echo "[langfuse-db-init] database '${LANGFUSE_DB_NAME:-langfuse}' already exists, skipping."
+        else
+          psql -h postgres -U ${DB_USER} -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${LANGFUSE_DB_NAME:-langfuse}\" TEMPLATE template0;"
+          echo "[langfuse-db-init] database '${LANGFUSE_DB_NAME:-langfuse}' created."
+        fi
+        echo "[langfuse-db-init] done."
+    networks:
+      - kb-core-network
+    restart: "no"
+    profiles:
+      - langfuse
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: KB-Core-langfuse-clickhouse
+    restart: unless-stopped
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse}
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+      - langfuse_clickhouse_logs:/var/log/clickhouse-server
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - kb-core-network
+    profiles:
+      - langfuse
+
+  langfuse-minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    container_name: KB-Core-langfuse-minio
+    restart: unless-stopped
+    entrypoint: sh
+    # 启动前创建 `langfuse` 桶，Langfuse 开箱即用
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: ${LANGFUSE_MINIO_USER:-langfuseminio}
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_PASSWORD:-langfuseminiosecret}
+    ports:
+      # 9100：S3 API（浏览器上传媒体时会直连此端口，必须对外暴露）
+      - "${LANGFUSE_MINIO_S3_PORT:-9100}:9000"
+      # 9101：MinIO 控制台（可选，方便排障）
+      - "${LANGFUSE_MINIO_CONSOLE_PORT:-9101}:9001"
+    volumes:
+      - langfuse_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+    networks:
+      - kb-core-network
+    profiles:
+      - langfuse
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    container_name: KB-Core-langfuse-worker
+    restart: unless-stopped
+    depends_on: &langfuse-depends-on
+      # 复用 Knowledge Base Core 已有的 postgres/redis，需要先完成 langfuse 数据库的创建
+      langfuse-db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      langfuse-clickhouse:
+        condition: service_healthy
+      langfuse-minio:
+        condition: service_healthy
+    # 用 wrapper entrypoint：在容器启动时把 DB_PASSWORD / REDIS_PASSWORD 做 URL 编码，
+    # 避免 DB_PASSWORD 含 '@' / '#' 等字符导致 Prisma 无法解析 DATABASE_URL (P1013)。
+    # Langfuse 镜像基于 Node.js，直接用 node 的 encodeURIComponent，不引外部依赖。
+    # 注意：compose 覆盖 entrypoint 会清空镜像默认 CMD，因此在 wrapper 末尾写死 exec 的原始命令。
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        _enc() { node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$$1"; }
+        DU=$$(_enc "$$_LF_DB_USER")
+        DP=$$(_enc "$$_LF_DB_PASSWORD")
+        RP=$$(_enc "$$_LF_REDIS_PASSWORD")
+        export DATABASE_URL="postgresql://$$DU:$$DP@postgres:5432/$$_LF_DB_NAME"
+        export REDIS_CONNECTION_STRING="redis://:$$RP@redis:6379/$$_LF_REDIS_DB"
+        unset _LF_DB_USER _LF_DB_PASSWORD _LF_REDIS_PASSWORD
+        exec dumb-init -- ./worker/entrypoint.sh node worker/dist/index.js
+    environment: &langfuse-env
+      # 原始凭证（未 URL 编码），由 entrypoint wrapper 读取并组装成 DATABASE_URL / REDIS_CONNECTION_STRING
+      _LF_DB_USER: ${DB_USER}
+      _LF_DB_PASSWORD: ${DB_PASSWORD}
+      _LF_DB_NAME: ${LANGFUSE_DB_NAME:-langfuse}
+      _LF_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      _LF_REDIS_DB: ${LANGFUSE_REDIS_DB:-1}
+      # SALT / ENCRYPTION_KEY 生产环境务必重新生成：
+      #   SALT: openssl rand -base64 32
+      #   ENCRYPTION_KEY: openssl rand -hex 32
+      SALT: ${LANGFUSE_SALT:-knowledge-base-core-langfuse-dev-salt-change-me}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-knowledge-base-core-langfuse-dev-nextauth-secret-change-me}
+      TELEMETRY_ENABLED: ${LANGFUSE_TELEMETRY_ENABLED:-false}
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_MINIO_USER:-langfuseminio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:-langfuseminiosecret}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_MINIO_USER:-langfuseminio}
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:-langfuseminiosecret}
+      # 媒体上传用的外部 endpoint（浏览器直连），默认指向宿主机映射的 9100 端口
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: ${LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT:-http://localhost:9100}
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+    networks:
+      - kb-core-network
+    profiles:
+      - langfuse
+
+  langfuse-web:
+    image: langfuse/langfuse:3
+    container_name: KB-Core-langfuse-web
+    restart: unless-stopped
+    depends_on: *langfuse-depends-on
+    ports:
+      - "${LANGFUSE_WEB_PORT:-3000}:3000"
+    # 同样走 wrapper entrypoint，末尾写死 web 的原始启动命令（见镜像 Dockerfile 的 CMD）
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        _enc() { node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$$1"; }
+        DU=$$(_enc "$$_LF_DB_USER")
+        DP=$$(_enc "$$_LF_DB_PASSWORD")
+        RP=$$(_enc "$$_LF_REDIS_PASSWORD")
+        export DATABASE_URL="postgresql://$$DU:$$DP@postgres:5432/$$_LF_DB_NAME"
+        export REDIS_CONNECTION_STRING="redis://:$$RP@redis:6379/$$_LF_REDIS_DB"
+        unset _LF_DB_USER _LF_DB_PASSWORD _LF_REDIS_PASSWORD
+        if [ -n "$$NEXT_PUBLIC_LANGFUSE_CLOUD_REGION" ]; then
+          exec dumb-init -- ./web/entrypoint.sh node --import dd-trace/initialize.mjs ./web/server.js --keepAliveTimeout 110000
+        else
+          exec dumb-init -- ./web/entrypoint.sh node ./web/server.js --keepAliveTimeout 110000
+        fi
+    environment:
+      <<: *langfuse-env
+      # 可选：首次启动时自动创建组织、项目和管理员（填了就不用在 UI 上手动注册）
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:-}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:-}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-}
+    networks:
+      - kb-core-network
+    profiles:
+      - langfuse
+
+networks:
+  kb-core-network:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  data-files:
+  docreader-tmp:
+  minio_data:
+  neo4j-data:
+  qdrant_data:
+  milvus_data:
+  weaviate_data:
+  doris_fe_meta:
+  doris_fe_log:
+  doris_be_storage:
+  doris_be_log:
+  langfuse_clickhouse_data:
+  langfuse_clickhouse_logs:
+  langfuse_minio_data:

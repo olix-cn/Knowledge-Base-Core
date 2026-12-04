@@ -1,0 +1,30 @@
+{{/*
+Copyright 2025 Tencent
+SPDX-License-Identifier: MIT
+*/}}
+
+Knowledge Base Core
+Release: {{ .Release.Name }}
+Namespace: {{ .Release.Namespace }}
+Version: {{ .Chart.AppVersion }}
+
+{{- if .Values.app.enabled }}
+{{- $service := include "knowledge-base-core.serviceName" (dict "component" "app" "context" .) }}
+
+Backend API and worker: {{ include "knowledge-base-core.app.image" . }}
+In-cluster API: http://{{ $service }}.{{ .Release.Namespace }}.svc:{{ .Values.app.service.port }}/api/v1
+{{- if .Values.ingress.enabled }}
+Internal Ingress: {{ if .Values.ingress.tls.enabled }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}/api/v1
+{{- end }}
+
+For local setup and health checks:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $service }} 8080:{{ .Values.app.service.port }}
+  curl http://127.0.0.1:8080/health
+{{- end }}
+{{- if .Values.docreader.enabled }}
+
+Document reader: {{ include "knowledge-base-core.docreader.image" . }}
+{{- end }}
+
+Check deployment status:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}

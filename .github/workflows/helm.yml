@@ -1,0 +1,87 @@
+name: Helm
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "VERSION"
+      - ".env.example"
+      - "helm/**"
+      - ".github/workflows/helm.yml"
+  pull_request:
+    paths:
+      - "VERSION"
+      - ".env.example"
+      - "helm/**"
+      - ".github/workflows/helm.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.19.0
+
+      - name: Lint chart
+        run: helm lint ./helm
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Verify App rollout and storage examples
+        run: |
+          python -m pip install PyYAML
+          python -m unittest discover -s helm/tests -v
+
+      - name: Verify application image tags
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          render_image() {
+            local template="$1"
+            shift
+            helm template knowledge-base-core ./helm \
+              --show-only "$template" \
+              --set secrets.dbPassword=test \
+              --set secrets.redisPassword=test \
+              "$@" \
+              | awk '$1 == "image:" { print $2 }'
+          }
+
+          core_tag="$(sed -n 's/^KB_CORE_VERSION=//p' .env.example)"
+          app_image="$(render_image templates/app.yaml)"
+          docreader_image="$(render_image templates/docreader.yaml)"
+
+          test "$app_image" = "knowledge-base-core/app:$core_tag"
+          test "$docreader_image" = "knowledge-base-core/docreader:$core_tag"
+
+          docreader_override="$(render_image templates/docreader.yaml --set docreader.image.tag=reader-test)"
+          test "$docreader_override" = "knowledge-base-core/docreader:reader-test"
+
+          digest="sha256:$(printf '%064d' 1)"
+          app_pinned="$(render_image templates/app.yaml --set-string app.image.digest="$digest")"
+          test "$app_pinned" = "$app_image@$digest"
+
+      - name: Verify the headless ingress
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="$(helm template knowledge-base-core ./helm \
+            --set secrets.existingSecret=fixture-secret \
+            --set ingress.enabled=true --set frontend.enabled=true)"
+          if grep -Eq 'knowledge-base-core-ui:|component: frontend' <<< "$manifest"; then
+            exit 1
+          fi
+          test "$(awk '$1 == "-" && $2 == "path:" { print $3 }' <<< "$manifest")" = "/api"

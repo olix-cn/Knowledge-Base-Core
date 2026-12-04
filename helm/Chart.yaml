@@ -1,0 +1,17 @@
+apiVersion: v2
+name: knowledge-base-core
+description: |
+  Internal knowledge API, document parsing, and retrieval.
+type: application
+version: 0.1.1
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"
+keywords:
+  - ai
+  - rag
+  - knowledge-base
+  - llm
+  - document-parsing
+  - vector-search
+annotations:
+  artifacthub.io/license: MIT

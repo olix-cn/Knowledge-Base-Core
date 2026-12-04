@@ -1,0 +1,61 @@
+# 忽略所有隐藏文件和目录
+.*
+# 但不忽略特定隐藏文件和目录
+!.env.example
+/knowledge-base-core
+/knowledge-base-core.exe
+/compose.registry.yaml
+/values-registry.yaml
+!.gitignore
+!.github/
+
+# 敏感文件
+*.pem
+*_key
+*_secret
+*.key
+*.crt
+
+# IDE和编辑器文件
+*.swp
+*.swo
+
+# 构建和依赖文件
+node_modules/
+/dist/
+/build/
+*.log
+
+# 临时文件
+tmp/
+temp/
+logs/
+*.pid
+
+cmd/desktop/build/bin/
+/models/
+test/data/mswag.txt
+data/files/
+skills-lock.json
+
+web/
+
+**/__pycache__
+/scripts/scale_dev_jobs.sh
+/server
+frontend/.vite
+frontend/chrome-extension/
+
+Claude.md
+
+# 本地测试脚本
+configure-ollama.sh
+fix-docker.sh
+
+# WeChat Mini Program local/private configuration
+miniprogram/project.private.config.json
+
+# Staging dir for the Docker sandbox self-check probe (removed after each run)
+
+# Locally built BrowserSkill runtime and extension bundles
+/artifacts/browserskill/

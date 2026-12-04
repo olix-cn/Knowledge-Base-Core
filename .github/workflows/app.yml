@@ -1,0 +1,32 @@
+name: Core app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+      GOLANG_PROTOBUF_REGISTRATION_CONFLICT: warn
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install SQLite headers
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Check third-party notices
+        run: bash scripts/check-license-bundle.sh
+      - name: Test Core
+        run: go test ./...
+      - name: Validate the Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          test "$(docker compose config --services | sort)" = "$(printf '%s\n' app docreader postgres redis)"
