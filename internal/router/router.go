@@ -24,6 +24,9 @@ type RouterParams struct {
 	KnowledgeBases        interfaces.KnowledgeBaseService
 	Knowledge             interfaces.KnowledgeService
 	Chunks                interfaces.ChunkService
+	WikiService           interfaces.WikiPageService
+	Models                interfaces.ModelService
+	GraphRepository       interfaces.RetrieveGraphRepository
 	Files                 interfaces.FileService
 	Storage               interfaces.StorageBackendResolver
 	Resources             interfaces.ResourceCatalog
@@ -90,6 +93,10 @@ func NewRouter(p RouterParams) *gin.Engine {
 	RegisterChunkerDebugRoutes(v1, g)
 	serveKBScopedFiles(v1, g, p.Tenants, p.Files, p.Storage, p.Resources)
 	g.apiKeyRoute(v1, http.MethodPost, "/knowledge-search", apiKeyRetrieve(apiKeyFullAccess()), p.SearchHandler.Search)
+	knowledgeTools := handler.KnowledgeTools{Bases: p.KnowledgeBases, Documents: p.Knowledge,
+		Chunks: p.Chunks, Models: p.Models, Wiki: p.WikiService, Graph: p.GraphRepository}
+	g.apiKeyRoute(v1, http.MethodPost, "/knowledge-tools/:tool", apiKeyRetrieve(apiKeyFullAccess()), knowledgeTools.Run)
+	g.apiKeyRoute(v1, http.MethodPost, "/knowledge-wiki-issues", apiKeyIngest(apiKeyFullAccess()), knowledgeTools.FlagWikiIssue)
 
 	RegisterModelRoutes(v1, p.ModelHandler, p.ModelCredentials, g)
 	RegisterInitializationRoutes(v1, p.Initialization, g)

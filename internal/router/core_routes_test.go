@@ -24,6 +24,8 @@ func TestCoreRoutesKeepKnowledgeAndDropUIHelpers(t *testing.T) {
 
 	for _, route := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/knowledge-search"},
+		{http.MethodPost, "/api/v1/knowledge-tools/read_document"},
+		{http.MethodPost, "/api/v1/knowledge-wiki-issues"},
 		{http.MethodPost, "/api/v1/knowledge-bases/kb/knowledge/file"},
 		{http.MethodPost, "/api/v1/knowledge-bases/kb/faq/entries"},
 		{http.MethodGet, "/api/v1/faq/import/progress/task/failed-entries"},

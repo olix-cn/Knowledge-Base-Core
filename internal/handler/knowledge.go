@@ -2450,6 +2450,60 @@ func (h *KnowledgeHandler) UpdateKnowledge(c *gin.Context) {
 	})
 }
 
+// ReplaceKnowledgeSource replaces an uploaded original and schedules a fresh parse.
+func (h *KnowledgeHandler) ReplaceKnowledgeSource(c *gin.Context) {
+	id := c.Param("id")
+	knowledge, ctx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	if err != nil {
+		_ = c.Error(err)
+		return
+	}
+
+	maxSize := utils.GetMaxFileSizeMB() * 1024 * 1024
+	limitUploadBody(c, maxSize)
+	file, err := c.FormFile("file")
+	if err != nil || file.Size <= 0 || file.Size > maxSize {
+		_ = c.Error(errors.NewBadRequestError("Missing file or invalid file size"))
+		return
+	}
+	marker := strings.TrimSpace(c.PostForm("replacement_id"))
+	if marker == "" || len(marker) > 128 {
+		_ = c.Error(errors.NewBadRequestError("Invalid replacement identifier"))
+		return
+	}
+	expectedHash := c.PostForm("expected_file_hash")
+	if expectedHash == "" {
+		_ = c.Error(errors.NewBadRequestError("The original file hash is required"))
+		return
+	}
+	if knowledge.GetMetadata()["yhsj_replacement"] == marker {
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": knowledge})
+		return
+	}
+	if expectedHash != knowledge.FileHash {
+		_ = c.Error(errors.NewBadRequestError("The original file has changed"))
+		return
+	}
+	result, err := h.kgService.ReplaceKnowledgeFile(ctx, id, file, "", map[string]string{
+		"yhsj_replacement": marker,
+	})
+	if err != nil {
+		var duplicate *types.DuplicateKnowledgeError
+		if result != nil && goerrors.As(err, &duplicate) {
+			c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
+			return
+		}
+		if appErr, ok := errors.IsAppError(err); ok {
+			_ = c.Error(appErr)
+		} else {
+			logger.ErrorWithFields(ctx, err, nil)
+			_ = c.Error(errors.NewInternalServerError("File replacement failed"))
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
+}
+
 // RegenerateKnowledgeSummary refreshes a stale summary after chunk or metadata edits.
 func (h *KnowledgeHandler) RegenerateKnowledgeSummary(c *gin.Context) {
 	ctx := c.Request.Context()
