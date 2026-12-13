@@ -19,7 +19,7 @@ func TestAllowedMap_RespectsEnv(t *testing.T) {
 	t.Setenv(AllowListEnv, "minio,cos")
 	allowed := AllowedMap()
 	assert.True(t, allowed["minio"])
-	assert.True(t, allowed["cos"])
+	assert.False(t, allowed["cos"])
 	assert.False(t, allowed["local"])
 	assert.False(t, allowed["obs"])
 }
@@ -31,7 +31,7 @@ func TestFirstAllowed(t *testing.T) {
 
 func TestAllowedList(t *testing.T) {
 	t.Setenv(AllowListEnv, "obs,minio")
-	assert.Equal(t, []string{"minio", "obs"}, AllowedList())
+	assert.Equal(t, []string{"minio"}, AllowedList())
 }
 
 func TestIsAllowed_EmptyProvider(t *testing.T) {

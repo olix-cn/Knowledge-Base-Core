@@ -261,7 +261,7 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 
 	// Explicit embedding-model consistency check. Multi-KB searches that
 	// span different embedding spaces would otherwise silently produce
-	// meaningless cross-model scores. Same-model wiki/graph KBs are
+	// meaningless cross-model scores. Same-model wiki KBs are
 	// tolerated — see validateSameEmbeddingModel for the carve-out.
 	if err := s.validateSameEmbeddingModel(ctx, kbs); err != nil {
 		return nil, err
@@ -316,7 +316,7 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 		return nil, err
 	}
 	if len(groups) == 0 || allBaseParamsEmpty(groups) {
-		// Wiki-only / graph-only fan-out: every KB is non-retrievable.
+		// Wiki-only fan-out: every KB is non-retrievable.
 		// Preserve the existing "return empty rather than error" contract
 		// so agent tools that combine multiple KB scopes degrade gracefully.
 		logger.Infof(ctx, "No retrievable indexing pipelines across %d KBs", len(kbs))
@@ -400,7 +400,7 @@ func hasEmbeddingModel(kb *types.KnowledgeBase) bool {
 // unintended KB's embedding-model identity into the search path.
 //
 // The primary KB drives the embedding model and FAQ-type decisions for
-// buildRetrievalParams. If the caller selects a wiki-only / graph-only
+// buildRetrievalParams. If the caller selects a wiki-only
 // KB as primary, the multi-KB search is implicitly demoted to
 // keyword-only retrieval — vector retrieval is skipped because
 // primary.IsVectorEnabled() is false. Callers that mix vector-enabled
@@ -415,8 +415,8 @@ func pickPrimary(kbs []*types.KnowledgeBase, id string) *types.KnowledgeBase {
 }
 
 // allBaseParamsEmpty reports whether every store group has an empty
-// BaseParams slice. True only when every KB in scope is wiki-only or
-// graph-only with neither vector nor keyword indexing — HybridSearch then
+// BaseParams slice. True only when every KB in scope is wiki-only
+// with neither vector nor keyword indexing — HybridSearch then
 // returns nil so callers that combine searchable + non-searchable KBs
 // (agent tools, chat pipeline) degrade gracefully.
 func allBaseParamsEmpty(groups []*storeGroup) bool {
@@ -465,7 +465,7 @@ func (s *knowledgeBaseService) buildRetrievalParams(
 	var retrieveParams []types.RetrieveParams
 
 	// Partition the group's KBs by index routing. A KB that does not have
-	// vector indexing enabled (e.g. wiki-only or graph-only KBs) has no
+	// vector indexing enabled (e.g. wiki-only KBs) has no
 	// embeddings to retrieve from, and typically has no EmbeddingModelID
 	// configured either; such KBs are skipped for vector retrieval to avoid
 	// spurious "model ID cannot be empty" errors when an agent's retrieval

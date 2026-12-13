@@ -253,7 +253,7 @@ func SessionIDFromContext(ctx context.Context) (string, bool) {
 }
 
 // WithBackgroundTask marks ctx as originating from an asynq background worker
-// (document parse / summary / question / graph / multimodal enrichment). The
+// (document parse / summary / question / multimodal enrichment). The
 // chat concurrency governor throttles only background LLM traffic, so this flag
 // determines whether the per-model concurrency limit applies. See
 // BackgroundTaskContextKey.

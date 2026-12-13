@@ -160,15 +160,15 @@ type SearchResult struct {
 	// CitationSources retains independently citeable bodies after context expansion.
 	CitationSources []*SearchResult `json:"-" gorm:"-"`
 	// ID
-	ID string `gorm:"column:id"              json:"id" extensions:"x-agent=chunk_id"`
+	ID string `gorm:"column:id"              json:"id"`
 	// Content
-	Content string `gorm:"column:content"         json:"content" extensions:"x-agent,x-agent-max-runes=600"`
+	Content string `gorm:"column:content"         json:"content"`
 	// Knowledge ID
-	KnowledgeID string `gorm:"column:knowledge_id"    json:"knowledge_id" extensions:"x-agent"`
+	KnowledgeID string `gorm:"column:knowledge_id"    json:"knowledge_id"`
 	// Chunk index
-	ChunkIndex int `gorm:"column:chunk_index"     json:"chunk_index" extensions:"x-agent"`
+	ChunkIndex int `gorm:"column:chunk_index"     json:"chunk_index"`
 	// Knowledge title
-	KnowledgeTitle string `gorm:"column:knowledge_title" json:"knowledge_title" extensions:"x-agent"`
+	KnowledgeTitle string `gorm:"column:knowledge_title" json:"knowledge_title"`
 	// Start at
 	StartAt int `gorm:"column:start_at"        json:"start_at"`
 	// End at
@@ -176,20 +176,20 @@ type SearchResult struct {
 	// Seq
 	Seq int `gorm:"column:seq"             json:"seq"`
 	// Score
-	Score float64 `                              json:"score" extensions:"x-agent"`
+	Score float64 `                              json:"score"`
 	// VectorScore is the engine's own similarity of a vector hit, before
 	// fusion replaced Score with a rank-based one; 0 for other hits. See
 	// IndexWithScore.VectorScore.
 	VectorScore float64 `json:"-"`
 	// Match type
-	MatchType MatchType `                              json:"match_type" extensions:"x-agent"`
+	MatchType MatchType `                              json:"match_type"`
 	// SubChunkIndex
 	SubChunkID []string `                              json:"sub_chunk_id"`
 	// Metadata
 	Metadata map[string]string `                              json:"metadata"`
 
 	// Chunk 类型
-	ChunkType string `json:"chunk_type" extensions:"x-agent"`
+	ChunkType string `json:"chunk_type"`
 	// 父 Chunk ID
 	ParentChunkID string `json:"parent_chunk_id"`
 	// 图片信息 (JSON 格式)
@@ -264,20 +264,20 @@ type SearchResult struct {
 type SearchParams struct {
 	// QueryText is required unless query_embedding is provided, keyword matching is disabled,
 	// and vector matching remains enabled.
-	QueryText      string    `json:"query_text" extensions:"x-agent,x-agent-required"`
+	QueryText      string    `json:"query_text"`
 	QueryEmbedding []float32 `json:"query_embedding,omitempty"`
 	// Minimum vector similarity a hit needs; 0 keeps every vector hit.
-	VectorThreshold float64 `json:"vector_threshold" extensions:"x-agent"`
+	VectorThreshold float64 `json:"vector_threshold"`
 	// Minimum keyword score a hit needs; 0 keeps every keyword hit.
-	KeywordThreshold float64 `json:"keyword_threshold" extensions:"x-agent"`
+	KeywordThreshold float64 `json:"keyword_threshold"`
 	// Number of chunks to return; 0 uses the default.
-	MatchCount int `json:"match_count" extensions:"x-agent,x-agent-maximum=30"`
+	MatchCount int `json:"match_count"`
 	// Turns keyword matching off, leaving vector matching only.
-	DisableKeywordsMatch bool `json:"disable_keywords_match" extensions:"x-agent"`
+	DisableKeywordsMatch bool `json:"disable_keywords_match"`
 	// Turns vector matching off, leaving keyword matching only.
-	DisableVectorMatch bool `json:"disable_vector_match" extensions:"x-agent"`
+	DisableVectorMatch bool `json:"disable_vector_match"`
 	// Limits the search to these documents of the knowledge base.
-	KnowledgeIDs    []string `json:"knowledge_ids" extensions:"x-agent,x-agent-maximum=20"`
+	KnowledgeIDs    []string `json:"knowledge_ids"`
 	TagIDs          []string `json:"tag_ids"` // Tag IDs for filtering (used for FAQ priority filtering)
 	ScopeTagIDs     []string `json:"scope_tag_ids,omitempty"`
 	OnlyRecommended bool     `json:"only_recommended"`

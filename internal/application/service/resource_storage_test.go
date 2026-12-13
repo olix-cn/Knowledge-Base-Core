@@ -6,16 +6,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"knowledge-base-core/internal/application/repository"
-	filesvc "knowledge-base-core/internal/application/service/file"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
 
 func TestGlobalResourceBindingSurvivesCredentialAndLocationChanges(t *testing.T) {
 	for name, value := range map[string]string{
-		"STORAGE_TYPE": "oss", "OSS_ENDPOINT": "https://oss.example", "OSS_REGION": "region",
-		"OSS_BUCKET_NAME": "first-bucket", "OSS_ACCESS_KEY": "first-key", "OSS_SECRET_KEY": "secret",
-		"OSS_PATH_PREFIX": "", "OSS_TEMP_BUCKET_NAME": "", "OSS_TEMP_REGION": "",
+		"STORAGE_TYPE": "minio", "MINIO_ENDPOINT": "minio.example:9000",
+		"MINIO_BUCKET_NAME": "first-bucket", "MINIO_ACCESS_KEY_ID": "first-key", "MINIO_SECRET_ACCESS_KEY": "secret",
 	} {
 		t.Setenv(name, value)
 	}
@@ -29,14 +27,14 @@ func TestGlobalResourceBindingSurvivesCredentialAndLocationChanges(t *testing.T)
 	ctx := context.Background()
 	catalog := newCatalog()
 	first, err := catalog.RegisterGlobal(ctx, 7,
-		"oss://first-bucket/7/exports/a.png", interfaces.ResourceRegistration{})
+		"minio://first-bucket/7/exports/a.png", interfaces.ResourceRegistration{})
 	require.NoError(t, err)
 	resource, err := catalog.ResolveStorageBinding(ctx, first)
 	require.NoError(t, err)
 	firstID := resource.StorageBackendID
 	require.NotEmpty(t, firstID)
 
-	t.Setenv("OSS_ACCESS_KEY", "rotated-key")
+	t.Setenv("MINIO_ACCESS_KEY_ID", "rotated-key")
 	catalog = newCatalog()
 	resource, err = catalog.ResolveStorageBinding(ctx, first)
 	require.NoError(t, err)
@@ -47,10 +45,10 @@ func TestGlobalResourceBindingSurvivesCredentialAndLocationChanges(t *testing.T)
 	require.False(t, backend.LegacyAlias)
 	require.Equal(t, types.StorageBackendSourceEnv, backend.Source)
 
-	t.Setenv("OSS_BUCKET_NAME", "second-bucket")
+	t.Setenv("MINIO_BUCKET_NAME", "second-bucket")
 	catalog = newCatalog()
 	second, err := catalog.RegisterGlobal(ctx, 7,
-		"oss://second-bucket/7/exports/b.png", interfaces.ResourceRegistration{})
+		"minio://second-bucket/7/exports/b.png", interfaces.ResourceRegistration{})
 	require.NoError(t, err)
 	resource, err = catalog.ResolveStorageBinding(ctx, second)
 	require.NoError(t, err)
@@ -66,13 +64,14 @@ func TestGlobalResourceBindingSurvivesCredentialAndLocationChanges(t *testing.T)
 func TestBoundGlobalResourceDoesNotRecreateMissingOrDisabledInstance(t *testing.T) {
 	for _, state := range []string{"disabled", "deleted"} {
 		t.Run(state, func(t *testing.T) {
-			t.Setenv("STORAGE_TYPE", "local")
+			t.Setenv("STORAGE_TYPE", "minio")
+			t.Setenv("MINIO_BUCKET_NAME", "workspace")
 			_, db := newResourceCatalogForTest(t)
 			require.NoError(t, db.AutoMigrate(&types.StorageBackend{}))
 			storage := repository.NewStorageBackendRepository(db)
 			catalog := NewResourceCatalogWithStorage(repository.NewResourceRepository(db), storage).(*resourceCatalog)
 			ctx := context.Background()
-			ref, err := catalog.RegisterGlobal(ctx, 7, "local://7/exports/a.png", interfaces.ResourceRegistration{})
+			ref, err := catalog.RegisterGlobal(ctx, 7, "minio://workspace/7/exports/a.png", interfaces.ResourceRegistration{})
 			require.NoError(t, err)
 			resource, err := catalog.Resolve(ctx, ref)
 			require.NoError(t, err)
@@ -91,17 +90,16 @@ func TestBoundGlobalResourceDoesNotRecreateMissingOrDisabledInstance(t *testing.
 	}
 }
 
-func TestGlobalLocalWritesIgnoreWorkspacePathPrefix(t *testing.T) {
-	t.Setenv("STORAGE_TYPE", "local")
-	t.Setenv("LOCAL_STORAGE_PATH_PREFIX", "workspace-only")
+func TestGlobalMinIOWritesIgnoreWorkspacePathPrefix(t *testing.T) {
+	t.Setenv("STORAGE_TYPE", "minio")
+	t.Setenv("MINIO_BUCKET_NAME", "workspace")
+	t.Setenv("MINIO_PATH_PREFIX", "workspace-only")
 	_, db := newResourceCatalogForTest(t)
 	require.NoError(t, db.AutoMigrate(&types.StorageBackend{}))
 	storage := repository.NewStorageBackendRepository(db)
-	catalog := NewResourceCatalogWithStorage(repository.NewResourceRepository(db), storage)
-	baseDir := t.TempDir()
-	writer := filesvc.NewGlobalResourceCatalogFileService(filesvc.NewLocalFileService(baseDir, ""), catalog)
+	catalog := NewResourceCatalogWithStorage(repository.NewResourceRepository(db), storage).(*resourceCatalog)
 	ctx := context.Background()
-	ref, err := writer.SaveBytes(ctx, []byte("artifact"), 7, "a.txt", false)
+	ref, err := catalog.RegisterGlobal(ctx, 7, "minio://workspace/7/a.txt", interfaces.ResourceRegistration{})
 	require.NoError(t, err)
 	resource, err := catalog.Resolve(ctx, ref)
 	require.NoError(t, err)
@@ -109,12 +107,8 @@ func TestGlobalLocalWritesIgnoreWorkspacePathPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, backend)
 	require.Empty(t, backend.Config.PathPrefix)
-	reader, _, err := NewStorageBackendService(storage, nil, catalog).
-		ResolveFileService(ctx, &types.Tenant{ID: 7}, backend.ID, "local", baseDir)
-	require.NoError(t, err)
-	file, err := reader.GetFile(ctx, ref)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
+	_, err = catalog.RegisterGlobal(ctx, 7, "minio://other/7/a.txt", interfaces.ResourceRegistration{})
+	require.Error(t, err)
 }
 
 func TestLegacyResourceBindingNeverOverwritesExistingBinding(t *testing.T) {

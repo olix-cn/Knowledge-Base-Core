@@ -14,7 +14,7 @@ import (
 )
 
 func TestCreateTenantCreatesConcreteDefaultStorageBackend(t *testing.T) {
-	t.Setenv("STORAGE_TYPE", "local")
+	t.Setenv("STORAGE_TYPE", "minio")
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&types.Tenant{}, &types.StorageBackend{}))
@@ -29,7 +29,7 @@ func TestCreateTenantCreatesConcreteDefaultStorageBackend(t *testing.T) {
 	backend, err := storageRepo.GetByID(context.Background(), tenant.ID, *tenant.DefaultStorageBackendID)
 	require.NoError(t, err)
 	require.NotNil(t, backend)
-	assert.Equal(t, "local", backend.Provider)
+	assert.Equal(t, "minio", backend.Provider)
 	assert.Equal(t, types.StorageBackendSourceEnv, backend.Source)
 	assert.True(t, backend.LegacyAlias)
 }

@@ -36,16 +36,14 @@ func TestNewStorageBackendResponseMasksCredentials(t *testing.T) {
 
 func TestStorageBackendFromEnvironment(t *testing.T) {
 	t.Setenv("STORAGE_TYPE", "s3")
-	t.Setenv("S3_ENDPOINT", "https://s3.example.com")
-	t.Setenv("S3_REGION", "ap-test-1")
-	t.Setenv("S3_ACCESS_KEY", "access")
-	t.Setenv("S3_SECRET_KEY", "secret")
-	t.Setenv("S3_BUCKET_NAME", "bucket")
+	require.Nil(t, StorageBackendFromEnvironment(42))
+	t.Setenv("STORAGE_TYPE", "")
+	t.Setenv("MINIO_BUCKET_NAME", "bucket")
 
 	backend := StorageBackendFromEnvironment(42)
 	require.NotNil(t, backend)
 	assert.Equal(t, uint64(42), backend.TenantID)
-	assert.Equal(t, "s3", backend.Provider)
+	assert.Equal(t, "minio", backend.Provider)
 	assert.Equal(t, StorageBackendSourceEnv, backend.Source)
 	assert.True(t, backend.LegacyAlias)
 	assert.Equal(t, "bucket", backend.Config.BucketName)

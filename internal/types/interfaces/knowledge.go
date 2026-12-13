@@ -11,11 +11,6 @@ import (
 
 // KnowledgeService defines the interface for knowledge services.
 type KnowledgeService interface {
-	// ReplaceKnowledgeFromDataSource atomically retires the previous row and inserts
-	// its replacement before enqueueing parsing or deleting the previous resources.
-	ReplaceKnowledgeFromDataSource(ctx context.Context, knowledgeID string, item *types.FetchedItem,
-		metadata map[string]string, tagIDs []string, channel string) (*types.Knowledge, error)
-
 	// CreateKnowledgeFromFile creates knowledge from a file.
 	// channel identifies the ingestion channel (e.g. "web", "api", "wechat"); empty defaults to "web".
 	CreateKnowledgeFromFile(
@@ -248,11 +243,6 @@ type KnowledgeService interface {
 
 // KnowledgeRepository defines the interface for knowledge repositories.
 type KnowledgeRepository interface {
-	// ReplaceKnowledge soft-deletes before and inserts after with its tag relations
-	// in one short transaction.
-	// A stale before snapshot is rejected without deleting or inserting either row.
-	ReplaceKnowledge(ctx context.Context, before, after *types.Knowledge, tagIDs []string) error
-
 	CreateKnowledge(ctx context.Context, knowledge *types.Knowledge) error
 	GetKnowledgeByID(ctx context.Context, tenantID uint64, id string) (*types.Knowledge, error)
 	// GetKnowledgeByIDOnly returns knowledge by ID without tenant filter (for permission resolution).
@@ -358,22 +348,6 @@ type KnowledgeRepository interface {
 	// fileTypes: optional list of file extensions to filter by (e.g., ["csv", "xlsx"])
 	SearchKnowledge(ctx context.Context, tenantID uint64, keyword string, offset, limit int, fileTypes []string) ([]*types.Knowledge, bool, error)
 
-	// FindByMetadataKey finds a knowledge item by a key-value pair in the metadata JSON column.
-	// Used by data source sync to locate existing items by external_id.
-	FindByMetadataKey(ctx context.Context, tenantID uint64, kbID string, key string, value string) (*types.Knowledge, error)
-	// FindByMetadataKeyPrefix finds knowledge items whose metadata[key] starts
-	// with the given prefix. Used to sweep an external node's attachment sub-items.
-	FindByMetadataKeyPrefix(ctx context.Context, tenantID uint64, kbID string, key string, prefix string) ([]*types.Knowledge, error)
-	// FindByDataSourceExternalID finds a knowledge item owned by one data source
-	// and identified by the source's external item ID.
-	FindByDataSourceExternalID(
-		ctx context.Context, tenantID uint64, kbID, dataSourceID, externalID string,
-	) (*types.Knowledge, error)
-	// HardDeleteKnowledge physically removes a row after DeleteKnowledge's soft-delete
-	// cascade. Sync-internal deletions use this so rows never become tombstones.
-	HardDeleteKnowledge(ctx context.Context, tenantID uint64, id string) error
-	// HardDeleteKnowledgeList is the batch counterpart of HardDeleteKnowledge.
-	HardDeleteKnowledgeList(ctx context.Context, tenantID uint64, ids []string) error
 	// SearchKnowledgeInScopes searches knowledge items by keyword within the given (tenant_id, kb_id) scopes (own + shared).
 	SearchKnowledgeInScopes(ctx context.Context, scopes []types.KnowledgeSearchScope, keyword string, offset, limit int, fileTypes []string) ([]*types.Knowledge, bool, int64, error)
 	// ListIDsByTagIDs returns all knowledge IDs that have any of the specified tag IDs (OR semantics).

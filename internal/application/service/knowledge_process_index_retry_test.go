@@ -65,7 +65,7 @@ func runProcessChunksWithFailingIndex(
 		ID: 1,
 		RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{{
 			RetrieverType:       types.VectorRetrieverType,
-			RetrieverEngineType: types.PostgresRetrieverEngineType,
+			RetrieverEngineType: types.RetrieverEngineType("postgres"),
 		}}},
 	}
 	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
@@ -75,7 +75,6 @@ func runProcessChunksWithFailingIndex(
 		chunkRepo:      chunks,
 		modelService:   parentChildModelService{embedder: parentChildEmbedder{}},
 		retrieveEngine: parentChildRetrieveRegistry{engine: engine},
-		graphEngine:    parentChildGraphRepo{},
 		tenantRepo:     parentChildTenantRepo{},
 		task:           parentChildTaskEnqueuer{},
 	}

@@ -77,7 +77,7 @@ func chunkIndexWindowFixture(ctx context.Context, count int) (
 		ID: 1,
 		RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{{
 			RetrieverType:       types.VectorRetrieverType,
-			RetrieverEngineType: types.PostgresRetrieverEngineType,
+			RetrieverEngineType: types.RetrieverEngineType("postgres"),
 		}}},
 	}
 	tenantRepo := &chunkIndexWindowTenantRepo{quotaTenantRepo: quotaTenantRepo{tenant: tenant}}
@@ -86,7 +86,6 @@ func chunkIndexWindowFixture(ctx context.Context, count int) (
 		chunkRepo:      &indexRetryChunkRepo{},
 		modelService:   parentChildModelService{embedder: parentChildEmbedder{}},
 		retrieveEngine: parentChildRetrieveRegistry{engine: engine},
-		graphEngine:    parentChildGraphRepo{},
 		tenantRepo:     tenantRepo,
 		task:           parentChildTaskEnqueuer{},
 	}

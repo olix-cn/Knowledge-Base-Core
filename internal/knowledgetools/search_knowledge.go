@@ -483,8 +483,8 @@ type kbSearchMode struct {
 // serves the requested mode. A base that lacks the requested index falls
 // back to the one it has (FAQ bases have no keyword index; vector-only bases
 // have no keyword index; keyword-only bases have no vector index) instead of
-// failing the whole call. Bases with no chunk index at all (wiki-only /
-// graph-only) are left out. The call is refused only when no base in scope
+// failing the whole call. Wiki-only bases have no chunk index and are left out.
+// The call is refused only when no base in scope
 // can be searched. An empty kbs list (lookup failed) resolves to nil, which
 // callers treat as "use the requested mode everywhere".
 func resolveKBSearchModes(mode string, kbs []*types.KnowledgeBase) (map[string]kbSearchMode, string) {
@@ -514,7 +514,7 @@ func resolveKBSearchModes(mode string, kbs []*types.KnowledgeBase) (map[string]k
 		}
 	}
 	if len(modes) == 0 {
-		return nil, "none of the selected knowledge bases has a chunk index; use a wiki or graph tool for this scope"
+		return nil, "none of the selected knowledge bases has a chunk index; use a wiki tool for this scope"
 	}
 	return modes, ""
 }
@@ -592,7 +592,7 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 	vectorThreshold, keywordThreshold float64,
 	kbTypeMap map[string]string,
 ) (_ []*searchResultWithMeta, failures []string, calls int, embedFallbacks map[string]string) {
-	// Filter out non-searchable KBs (wiki-only / graph-only). Feeding a
+	// Filter out non-searchable KBs (wiki-only). Feeding a
 	// wiki-only KB into HybridSearch causes spurious "model ID cannot be
 	// empty" errors because such KBs have no EmbeddingModelID configured.
 	// KBs that we couldn't fetch (not in kbList) are kept so the downstream

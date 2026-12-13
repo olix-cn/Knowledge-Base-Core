@@ -225,7 +225,7 @@ func (e *rankedEngine) Retrieve(_ context.Context, p types.RetrieveParams) ([]*t
 	rows := e.ranked[p.RetrieverType]
 	return []*types.RetrieveResult{{
 		Results:             slices.Clone(rows[:min(p.TopK, len(rows))]),
-		RetrieverEngineType: types.PostgresRetrieverEngineType,
+		RetrieverEngineType: types.RetrieverEngineType("postgres"),
 		RetrieverType:       p.RetrieverType,
 	}}, nil
 }
@@ -277,7 +277,7 @@ func TestRetrieveFromStoresRefillsPastStaleImageVectors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := &rankedEngine{
 				fakeRetrieveEngineService: fakeRetrieveEngineService{
-					engineType: types.PostgresRetrieverEngineType,
+					engineType: types.RetrieverEngineType("postgres"),
 					support:    []types.RetrieverType{types.VectorRetrieverType, types.KeywordsRetrieverType},
 				},
 				ranked: map[types.RetrieverType][]*types.IndexWithScore{
@@ -371,7 +371,7 @@ func TestRetrieveFromStoresRefillsPastKeywordImageRows(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := &rankedEngine{
 				fakeRetrieveEngineService: fakeRetrieveEngineService{
-					engineType: types.PostgresRetrieverEngineType,
+					engineType: types.RetrieverEngineType("postgres"),
 					support:    []types.RetrieverType{types.VectorRetrieverType, types.KeywordsRetrieverType},
 				},
 				ranked: map[types.RetrieverType][]*types.IndexWithScore{
@@ -444,7 +444,7 @@ func TestRetrieveFromStoresKeepsThePoolWhenARefillIsIncomplete(t *testing.T) {
 				}
 				return []*types.RetrieveResult{{
 					Results:             images,
-					RetrieverEngineType: types.PostgresRetrieverEngineType,
+					RetrieverEngineType: types.RetrieverEngineType("postgres"),
 					RetrieverType:       types.VectorRetrieverType,
 					Error:               errors.New("collection text: unavailable"),
 				}}, nil
@@ -462,7 +462,7 @@ func TestRetrieveFromStoresKeepsThePoolWhenARefillIsIncomplete(t *testing.T) {
 			engine := &flakyRefillEngine{
 				rankedEngine: rankedEngine{
 					fakeRetrieveEngineService: fakeRetrieveEngineService{
-						engineType: types.PostgresRetrieverEngineType,
+						engineType: types.RetrieverEngineType("postgres"),
 						support:    []types.RetrieverType{types.VectorRetrieverType, types.KeywordsRetrieverType},
 					},
 					ranked: map[types.RetrieverType][]*types.IndexWithScore{

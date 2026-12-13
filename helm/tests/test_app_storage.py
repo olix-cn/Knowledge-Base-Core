@@ -31,7 +31,7 @@ def render(values=None):
                 "--set", "secrets.existingSecret=fixture-secret",
                 *arguments,
             ],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
         )
 
 
@@ -46,35 +46,11 @@ class AppStorageTests(unittest.TestCase):
                     if doc["kind"] == "Deployment"
                     and doc["metadata"]["name"] == "audit-knowledge-base-core-app")
 
-    def assert_data_claim(self, app, name):
-        volumes = app["spec"]["template"]["spec"]["volumes"]
-        volume = next(v for v in volumes if v["name"] == "data-files")
-        self.assertEqual(volume["persistentVolumeClaim"]["claimName"], name)
-
     def readme_values(self, filename):
         readme = (CHART / "README.md").read_text(encoding="utf-8")
         blocks = re.findall(r"```yaml\n(.*?)\n```", readme, re.S)
         return yaml.safe_load(next(block for block in blocks
                                    if block.startswith(f"# {filename}\n")))
-
-    def test_persistent_single_writer_storage_defaults_to_recreate(self):
-        app = self.app(self.documents())
-        self.assertEqual(app["spec"]["strategy"], {
-            "type": "Recreate",
-        })
-
-    def test_nonpersistent_storage_defaults_to_rolling_update(self):
-        app = self.app(self.documents({"dataFiles": {"persistence": {"enabled": False}}}))
-        self.assertEqual(app["spec"]["strategy"], {
-            "type": "RollingUpdate",
-            "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0},
-        })
-
-    def test_shared_storage_defaults_to_rolling_update(self):
-        app = self.app(self.documents({"dataFiles": {"persistence": {
-            "accessModes": ["ReadWriteMany"],
-        }}}))
-        self.assertEqual(app["spec"]["strategy"]["type"], "RollingUpdate")
 
     def test_explicit_rolling_update_overrides_safe_default(self):
         app = self.app(self.documents({"app": {"strategy": {
@@ -100,63 +76,27 @@ class AppStorageTests(unittest.TestCase):
 
     def test_null_strategy_falls_back_to_defaults(self):
         app = self.app(self.documents({"app": {"strategy": None}}))
-        self.assertEqual(app["spec"]["strategy"], {"type": "Recreate"})
+        self.assertEqual(app["spec"]["strategy"]["type"], "RollingUpdate")
 
     def test_invalid_strategy_is_rejected(self):
         result = render({"app": {"strategy": {"type": "Invalid"}}})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("app.strategy.type must be RollingUpdate or Recreate", result.stderr)
 
-    def test_production_example_uses_single_replica_rwo_and_recreate(self):
+
+    def test_production_storage(self):
         documents = self.documents(self.readme_values("values-production.yaml"))
         app = self.app(documents)
-        self.assertEqual(app["spec"]["replicas"], 1)
-        self.assertEqual(app["spec"]["strategy"], {"type": "Recreate"})
-        self.assert_data_claim(app, "audit-knowledge-base-core-data-files")
-        pvc = next(doc for doc in documents
-                   if doc["kind"] == "PersistentVolumeClaim"
-                   and doc["metadata"]["name"] == "audit-knowledge-base-core-data-files")
-        self.assertEqual(pvc["spec"]["accessModes"], ["ReadWriteOnce"])
-        env = app["spec"]["template"]["spec"]["containers"][0]["env"]
-        self.assertIn({"name": "STORAGE_TYPE", "value": "local"}, env)
-
-    def data_files_claim(self, documents):
-        return next(doc for doc in documents
-                    if doc["kind"] == "PersistentVolumeClaim"
-                    and doc["metadata"]["name"] == "audit-knowledge-base-core-data-files")
-
-    def test_data_files_claim_defaults_to_read_write_once(self):
-        pvc = self.data_files_claim(self.documents())
-        self.assertEqual(pvc["spec"]["accessModes"], ["ReadWriteOnce"])
-
-    def test_data_files_access_modes_are_configurable(self):
-        """A shared filesystem can keep the chart's rolling-update default.
-
-        The claim was hard-coded to ReadWriteOnce, so an RWX storage class
-        could not be used for the chart-created volume at all: the upgrade
-        then failed with Multi-Attach and the only way out was an
-        ``existingClaim``. Setting the access modes lets that deployment keep
-        ``app.strategy.type: RollingUpdate``.
-        """
-        documents = self.documents({"dataFiles": {"persistence": {
-            "accessModes": ["ReadWriteMany"],
-        }}})
-        self.assertEqual(self.data_files_claim(documents)["spec"]["accessModes"],
-                         ["ReadWriteMany"])
-        app = self.app(documents)
-        self.assertEqual(app["spec"]["strategy"]["type"], "RollingUpdate")
-
-    def test_shared_storage_example_references_existing_claim(self):
-        values = self.readme_values("values-production.yaml")
-        override = self.readme_values("values-shared-storage.yaml")
-        documents = self.documents([values, override])
-        app = self.app(documents)
-        self.assertEqual(app["spec"]["replicas"], 3)
-        self.assertEqual(app["spec"]["strategy"]["type"], "RollingUpdate")
-        self.assert_data_claim(app, "knowledge-base-core-shared-files")
-        self.assertFalse(any(doc["kind"] == "PersistentVolumeClaim"
-                             and doc["metadata"]["name"] == "audit-knowledge-base-core-data-files"
-                             for doc in documents))
+        pod = app["spec"]["template"]["spec"]
+        self.assertFalse(any(v["name"] == "data-files" for v in pod.get("volumes", [])))
+        env = {v["name"]: v.get("value") for v in pod["containers"][0]["env"]}
+        self.assertEqual(env["STORAGE_TYPE"], "minio")
+        self.assertEqual(env["RETRIEVE_DRIVER"], "qdrant")
+        for kind in ("minio", "qdrant"):
+            name = "audit-knowledge-base-core-" + kind
+            self.assertTrue(any(d["kind"] == "Service" and d["metadata"]["name"] == name for d in documents))
+            state = next(d for d in documents if d["kind"] == "StatefulSet" and d["metadata"]["name"] == name)
+            self.assertTrue(state["spec"]["volumeClaimTemplates"])
 
 
 if __name__ == "__main__":

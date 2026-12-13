@@ -24,35 +24,34 @@ type RouterParams struct {
 	Reader     interfaces.DocumentReader
 	Inspector  interfaces.TaskInspector
 
-	Config                *config.Config
-	Tenants               interfaces.TenantService
-	Keys                  interfaces.TenantAPIKeyService
-	Audit                 interfaces.AuditLogService
-	KnowledgeBases        interfaces.KnowledgeBaseService
-	Knowledge             interfaces.KnowledgeService
-	Chunks                interfaces.ChunkService
-	WikiService           interfaces.WikiPageService
-	Models                interfaces.ModelService
-	Files                 interfaces.FileService
-	Storage               interfaces.StorageBackendResolver
-	Resources             interfaces.ResourceCatalog
-	SearchHandler         *handler.KnowledgeSearchHandler
-	KBHandler             *handler.KnowledgeBaseHandler
-	KnowledgeHandler      *handler.KnowledgeHandler
-	ChunkHandler          *handler.ChunkHandler
-	FAQHandler            *handler.FAQHandler
-	TagHandler            *handler.TagHandler
-	WikiHandler           *handler.WikiPageHandler
-	ModelHandler          *handler.ModelHandler
-	ModelCredentials      *handler.ModelCredentialsHandler
-	Initialization        *handler.InitializationHandler
-	VectorStores          *handler.VectorStoreHandler
-	StorageBackends       *handler.StorageBackendHandler
-	DataSources           *handler.DataSourceHandler
-	DataSourceCredentials *handler.DataSourceCredentialsHandler
-	System                *handler.SystemHandler
-	AuditHandler          *handler.AuditLogHandler
-	TenantSettings        *handler.TenantHandler
+	Config           *config.Config
+	Tenants          interfaces.TenantService
+	Keys             interfaces.TenantAPIKeyService
+	Audit            interfaces.AuditLogService
+	KnowledgeBases   interfaces.KnowledgeBaseService
+	Knowledge        interfaces.KnowledgeService
+	Chunks           interfaces.ChunkService
+	WikiService      interfaces.WikiPageService
+	Engines          interfaces.RetrieveEngineRegistry
+	Models           interfaces.ModelService
+	Files            interfaces.FileService
+	Storage          interfaces.StorageBackendResolver
+	Resources        interfaces.ResourceCatalog
+	SearchHandler    *handler.KnowledgeSearchHandler
+	KBHandler        *handler.KnowledgeBaseHandler
+	KnowledgeHandler *handler.KnowledgeHandler
+	ChunkHandler     *handler.ChunkHandler
+	FAQHandler       *handler.FAQHandler
+	TagHandler       *handler.TagHandler
+	WikiHandler      *handler.WikiPageHandler
+	ModelHandler     *handler.ModelHandler
+	ModelCredentials *handler.ModelCredentialsHandler
+	Initialization   *handler.InitializationHandler
+	VectorStores     *handler.VectorStoreHandler
+	StorageBackends  *handler.StorageBackendHandler
+	System           *handler.SystemHandler
+	AuditHandler     *handler.AuditLogHandler
+	TenantSettings   *handler.TenantHandler
 }
 
 func NewRouter(p RouterParams) *gin.Engine {
@@ -120,7 +119,6 @@ func NewRouter(p RouterParams) *gin.Engine {
 	}
 	RegisterVectorStoreRoutes(v1, p.VectorStores, g)
 	RegisterStorageBackendRoutes(v1, p.StorageBackends, g)
-	RegisterDataSourceRoutes(v1, p.DataSources, p.DataSourceCredentials, g)
 	g.apiKeyRoute(v1, http.MethodGet, "/tenants/kv/:key", apiKeyManageTenantSettings(apiKeyFullAccess()), p.TenantSettings.GetTenantKV)
 	g.apiKeyRoute(v1, http.MethodPut, "/tenants/kv/:key", apiKeyManageTenantSettings(apiKeyFullAccess()), p.TenantSettings.UpdateTenantKV)
 	registerOperations(v1, p.System, p.AuditHandler, g)

@@ -58,7 +58,7 @@ const (
 	// SystemAdminContextKey is the context key indicating whether the user is a system administrator
 	SystemAdminContextKey ContextKey = "SystemAdmin"
 	// BackgroundTaskContextKey marks a context whose model calls originate from
-	// an asynq background worker (document parse / summary / question / graph /
+	// an asynq background worker (document parse / summary / question /
 	// multimodal enrichment) rather than a user-facing HTTP request. The chat
 	// concurrency governor uses this to throttle only background LLM traffic,
 	// leaving interactive chat latency untouched. See WithBackgroundTask.

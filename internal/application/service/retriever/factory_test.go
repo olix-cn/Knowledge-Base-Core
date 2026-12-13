@@ -142,16 +142,16 @@ func newTenantCtx(engines []types.RetrieverEngineParams) context.Context {
 
 func TestCreateRetrieveEngineForKB_Unbound(t *testing.T) {
 	postgresEngine := &fakeEngine{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.KeywordsRetrieverType, types.VectorRetrieverType},
 	}
 	registry := registryWithStores(t, nil, map[types.RetrieverEngineType]*fakeEngine{
-		types.PostgresRetrieverEngineType: postgresEngine,
+		types.RetrieverEngineType("postgres"): postgresEngine,
 	})
 	ownership := &fakeOwnership{}
 
 	tenantCtx := newTenantCtx([]types.RetrieverEngineParams{
-		{RetrieverEngineType: types.PostgresRetrieverEngineType, RetrieverType: types.VectorRetrieverType},
+		{RetrieverEngineType: types.RetrieverEngineType("postgres"), RetrieverType: types.VectorRetrieverType},
 	})
 
 	cases := []struct {
@@ -186,7 +186,7 @@ func TestCreateRetrieveEngineForKB_UnboundMissingTenant(t *testing.T) {
 
 func TestCreateRetrieveEngineForKB_StoreBound(t *testing.T) {
 	esEngine := &fakeEngine{
-		engineType: types.ElasticsearchRetrieverEngineType,
+		engineType: types.RetrieverEngineType("elasticsearch"),
 		support:    []types.RetrieverType{types.KeywordsRetrieverType, types.VectorRetrieverType},
 	}
 	registry := registryWithStores(t,
@@ -210,7 +210,7 @@ func TestCreateRetrieveEngineForKB_StoreBound(t *testing.T) {
 
 func TestCreateRetrieveEngineForKB_CrossTenant(t *testing.T) {
 	esEngine := &fakeEngine{
-		engineType: types.ElasticsearchRetrieverEngineType,
+		engineType: types.RetrieverEngineType("elasticsearch"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 	}
 	registry := registryWithStores(t,
@@ -250,7 +250,7 @@ func TestCreateRetrieveEngineForKB_StoreNotRegistered(t *testing.T) {
 
 func TestCreateRetrieveEngineForKB_OwnershipLookupError(t *testing.T) {
 	registry := registryWithStores(t,
-		map[string]*fakeEngine{"store-A": {engineType: types.PostgresRetrieverEngineType}},
+		map[string]*fakeEngine{"store-A": {engineType: types.RetrieverEngineType("postgres")}},
 		nil,
 	)
 	ownership := &fakeOwnership{err: errors.New("db connection refused")}
@@ -273,15 +273,15 @@ func TestCreateRetrieveEngineFromPayload_LegacyUnbound(t *testing.T) {
 	// explicit null, empty string, and programmatically nil. All four
 	// should take the fallback path using the payload's effectiveEngines.
 	postgresEngine := &fakeEngine{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 	}
 	registry := registryWithStores(t, nil, map[types.RetrieverEngineType]*fakeEngine{
-		types.PostgresRetrieverEngineType: postgresEngine,
+		types.RetrieverEngineType("postgres"): postgresEngine,
 	})
 	ownership := &fakeOwnership{}
 	engines := []types.RetrieverEngineParams{{
-		RetrieverEngineType: types.PostgresRetrieverEngineType,
+		RetrieverEngineType: types.RetrieverEngineType("postgres"),
 		RetrieverType:       types.VectorRetrieverType,
 	}}
 
@@ -338,7 +338,7 @@ func TestCreateRetrieveEngineFromPayload_Bound(t *testing.T) {
 }
 
 func TestCreateRetrieveEngineFromPayload_TamperedCrossTenant(t *testing.T) {
-	esEngine := &fakeEngine{engineType: types.ElasticsearchRetrieverEngineType,
+	esEngine := &fakeEngine{engineType: types.RetrieverEngineType("elasticsearch"),
 		support: []types.RetrieverType{types.VectorRetrieverType}}
 	registry := registryWithStores(t,
 		map[string]*fakeEngine{"store-A": esEngine}, nil)
@@ -362,7 +362,7 @@ func TestCreateRetrieveEngineFromPayload_TamperedCrossTenant(t *testing.T) {
 // guards against accidental shared state being introduced later.
 func TestFactoryParallelInvocation(t *testing.T) {
 	esEngine := &fakeEngine{
-		engineType: types.ElasticsearchRetrieverEngineType,
+		engineType: types.RetrieverEngineType("elasticsearch"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 	}
 	registry := registryWithStores(t,
@@ -396,7 +396,7 @@ func TestFactoryParallelInvocation(t *testing.T) {
 func TestVerifyBinding(t *testing.T) {
 	ctx := context.Background()
 	esEngine := &fakeEngine{
-		engineType: types.ElasticsearchRetrieverEngineType,
+		engineType: types.RetrieverEngineType("elasticsearch"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 	}
 

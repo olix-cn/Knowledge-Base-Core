@@ -165,7 +165,6 @@ func TestProcessDocumentChunksStoredInlineImagesOverLegacyLimit(t *testing.T) {
 				fileSvc:         fileSvc,
 				imageResolver:   docparser.NewImageResolver(),
 				chunkRepo:       chunkRepo,
-				graphEngine:     parentChildGraphRepo{},
 				spanTracker:     tracker,
 				resourceCatalog: catalog,
 			}
@@ -219,7 +218,6 @@ func TestProcessDocumentChunksCodeExampleAndStoresOnlyRealInlineImage(t *testing
 		fileSvc:         inlineImageFileService{content: codeExample + "\n\n" + realImage, state: storage},
 		imageResolver:   docparser.NewImageResolver(),
 		chunkRepo:       chunkRepo,
-		graphEngine:     parentChildGraphRepo{},
 		spanTracker:     tracker,
 		resourceCatalog: catalog,
 	}
@@ -286,7 +284,6 @@ func TestProcessDocumentOmitsMalformedImageAndKeepsValidImage(t *testing.T) {
 		fileSvc:         inlineImageFileService{content: content, state: storage},
 		imageResolver:   docparser.NewImageResolver(),
 		chunkRepo:       chunkRepo,
-		graphEngine:     parentChildGraphRepo{},
 		resourceCatalog: catalog,
 	}
 	payload := types.DocumentProcessPayload{
@@ -338,7 +335,6 @@ func TestProcessDocumentAllowsShortDataURIProseExample(t *testing.T) {
 		},
 		imageResolver: docparser.NewImageResolver(),
 		chunkRepo:     chunkRepo,
-		graphEngine:   parentChildGraphRepo{},
 		modelService:  modelService,
 	}
 	payload := types.DocumentProcessPayload{
@@ -379,7 +375,6 @@ func TestProcessDocumentEnqueuesOnlyInlineImagesWithinEachSyntaxBudget(t *testin
 		fileSvc:         inlineImageFileService{content: content, state: storage},
 		imageResolver:   docparser.NewImageResolver(),
 		chunkRepo:       chunkRepo,
-		graphEngine:     parentChildGraphRepo{},
 		resourceCatalog: catalog,
 		task:            enqueuer,
 	}
@@ -567,8 +562,7 @@ func TestProcessDocumentInlineImageTasksCompleteKnowledge(t *testing.T) {
 		tenantRepo:    &inlineImageTenantRepo{tenant: &types.Tenant{ID: 1}},
 		tenantService: &inlineImageTenantService{},
 		fileSvc:       fileSvc, imageResolver: docparser.NewImageResolver(),
-		chunkRepo: chunkRepo, graphEngine: parentChildGraphRepo{},
-		resourceCatalog: catalog, task: queue,
+		chunkRepo: chunkRepo, resourceCatalog: catalog, task: queue,
 	}
 	payload := types.DocumentProcessPayload{
 		TenantID: 1, KnowledgeID: knowledgeID, KnowledgeBaseID: kb.ID,
@@ -698,7 +692,6 @@ func TestTriggerManualProcessingStoresAndLimitsInlineImages(t *testing.T) {
 		resourceCatalog: catalog,
 		chunkRepo:       chunkRepo,
 		modelService:    embedFailureModelService{err: errors.New("embedding should be disabled")},
-		graphEngine:     parentChildGraphRepo{},
 		tenantRepo:      parentChildTenantRepo{},
 		task:            enqueuer,
 	}
@@ -813,8 +806,7 @@ func TestAmbiguousInlineImageStopsIngestionAndRollsBack(t *testing.T) {
 					imageResolver: docparser.NewImageResolver(), resourceCatalog: catalog,
 					chunkRepo: chunks, modelService: model, spanTracker: tracker,
 					tenantRepo:    &inlineImageTenantRepo{tenant: &types.Tenant{ID: 1}},
-					tenantService: &inlineImageTenantService{}, graphEngine: parentChildGraphRepo{},
-				}
+					tenantService: &inlineImageTenantService{}}
 				ctx := context.WithValue(context.Background(), types.TenantInfoContextKey, &types.Tenant{ID: 1})
 				ctx = types.WithTaskRetryMetadata(ctx, 0, 3)
 				ctx = withAttempt(ctx, 1)
@@ -864,7 +856,6 @@ func TestProcessDocumentRetriesInlineImageStorageFailure(t *testing.T) {
 		fileSvc:       inlineImageFileService{content: strings.Repeat(image+"\n", 2), state: storage},
 		imageResolver: docparser.NewImageResolver(),
 		chunkRepo:     chunkRepo,
-		graphEngine:   parentChildGraphRepo{},
 		modelService:  modelService,
 	}
 	payload := types.DocumentProcessPayload{
@@ -949,7 +940,7 @@ func TestProcessDocumentIconOnlyContentCompletesEmptyBody(t *testing.T) {
 				tenantService: &inlineImageTenantService{},
 				fileSvc:       inlineImageFileService{content: content, state: storage},
 				imageResolver: docparser.NewImageResolver(),
-				chunkRepo:     chunkRepo, graphEngine: parentChildGraphRepo{}, spanTracker: tracker,
+				chunkRepo:     chunkRepo, spanTracker: tracker,
 				resourceCatalog: catalog, task: queue,
 			}
 			payload := types.DocumentProcessPayload{

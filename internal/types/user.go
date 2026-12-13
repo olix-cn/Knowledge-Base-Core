@@ -284,16 +284,16 @@ type RegisterResponse struct {
 
 // UserInfo represents user information for API responses
 type UserInfo struct {
-	ID                  string          `json:"id" extensions:"x-agent"`
-	Username            string          `json:"username" extensions:"x-agent"`
-	Email               string          `json:"email" extensions:"x-agent"`
+	ID                  string          `json:"id"`
+	Username            string          `json:"username"`
+	Email               string          `json:"email"`
 	Avatar              string          `json:"avatar"`
-	TenantID            uint64          `json:"tenant_id" extensions:"x-agent"`
-	IsActive            bool            `json:"is_active" extensions:"x-agent"`
+	TenantID            uint64          `json:"tenant_id"`
+	IsActive            bool            `json:"is_active"`
 	CanAccessAllTenants bool            `json:"can_access_all_tenants"`
-	IsSystemAdmin       bool            `json:"is_system_admin" extensions:"x-agent"`
+	IsSystemAdmin       bool            `json:"is_system_admin"`
 	Preferences         UserPreferences `json:"preferences"`
-	CreatedAt           time.Time       `json:"created_at" extensions:"x-agent"`
+	CreatedAt           time.Time       `json:"created_at"`
 	UpdatedAt           time.Time       `json:"updated_at"`
 }
 

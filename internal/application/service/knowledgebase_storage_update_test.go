@@ -56,7 +56,7 @@ func (r *storageUpdateResolver) ResolveBackend(
 	_ context.Context, tenant *types.Tenant, id, _ string,
 ) (*types.StorageBackend, error) {
 	r.calls++
-	return &types.StorageBackend{ID: id, TenantID: tenant.ID, Provider: "s3"}, r.err
+	return &types.StorageBackend{ID: id, TenantID: tenant.ID, Provider: "minio"}, r.err
 }
 
 func TestUpdateKnowledgeBaseStorageBinding(t *testing.T) {
@@ -137,7 +137,7 @@ func TestUpdateKnowledgeBaseStorageBinding(t *testing.T) {
 				require.Equal(t, "after", updated.Name)
 				if tc.wantResolves > 0 {
 					require.Equal(t, tc.nextID, *updated.StorageBackendID)
-					require.Equal(t, "s3", updated.GetStorageProvider())
+					require.Equal(t, "minio", updated.GetStorageProvider())
 				} else {
 					require.Equal(t, stored.StorageBackendID, updated.StorageBackendID)
 					require.Equal(t, "local", updated.GetStorageProvider())

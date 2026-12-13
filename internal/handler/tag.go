@@ -83,8 +83,7 @@ func (h *TagHandler) getChunksBySeqIDs(ctx context.Context, tenantID uint64, seq
 // @Failure      400        {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.list_tags","risk":"read","root":"data.data","max_items":50}
-// @x-agent-hint "Tags of a knowledge base with how many documents use each. meta.total is the full count; pass tag ids to knowledge.list tag_ids. Ask for at most 50 per page."
+
 // @Router       /knowledge-bases/{id}/tags [get]
 func (h *TagHandler) ListTags(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -115,7 +114,7 @@ func (h *TagHandler) ListTags(c *gin.Context) {
 // CreateTagRequest is the body of POST /knowledge-bases/{id}/tags.
 type CreateTagRequest struct {
 	// Tag name, unique in this knowledge base
-	Name      string `json:"name"       binding:"required" extensions:"x-agent"`
+	Name      string `json:"name"       binding:"required"`
 	Color     string `json:"color"`
 	SortOrder int    `json:"sort_order"`
 }
@@ -132,8 +131,7 @@ type CreateTagRequest struct {
 // @Failure      400      {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.create_tag","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Creates a tag in the knowledge base. Pass the returned tag id to knowledge.set_tags."
+
 // @Router       /knowledge-bases/{id}/tags [post]
 func (h *TagHandler) CreateTag(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -165,7 +163,7 @@ func (h *TagHandler) CreateTag(c *gin.Context) {
 // UpdateTagRequest is the body of PUT /knowledge-bases/{id}/tags/{tag_id}.
 type UpdateTagRequest struct {
 	// New name. Omit to keep the current one.
-	Name      *string `json:"name" extensions:"x-agent"`
+	Name      *string `json:"name"`
 	Color     *string `json:"color"`
 	SortOrder *int    `json:"sort_order"`
 }
@@ -183,8 +181,7 @@ type UpdateTagRequest struct {
 // @Failure      400      {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.update_tag","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Renames a tag. tag_id comes from knowledge_base.list_tags. A field left out is kept."
+
 // @Router       /knowledge-bases/{id}/tags/{tag_id} [put]
 func (h *TagHandler) UpdateTag(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -232,8 +229,7 @@ func (h *TagHandler) UpdateTag(c *gin.Context) {
 // @Failure      400           {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.delete_tag","risk":"destructive","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Deletes a tag that no document uses. If documents still use it, this fails; take the tag off them with knowledge.set_tags first. Documents are not deleted."
+
 // @Router       /knowledge-bases/{id}/tags/{tag_id} [delete]
 func (h *TagHandler) DeleteTag(c *gin.Context) {
 	ctx := c.Request.Context()

@@ -47,7 +47,6 @@ func TestApplyKnowledgeBasePatchKeepsOmittedFields(t *testing.T) {
 	assert.True(t, got.Config.IndexingStrategy.VectorEnabled, "an omitted indexing flag stays on")
 	assert.True(t, got.Config.IndexingStrategy.KeywordEnabled)
 	assert.True(t, got.Config.IndexingStrategy.WikiEnabled)
-	assert.False(t, got.Config.IndexingStrategy.GraphEnabled)
 	assert.Equal(t, 800, got.Config.ChunkingConfig.ChunkSize)
 	assert.Equal(t, 50, got.Config.ChunkingConfig.ChunkOverlap, "an omitted chunking field stays")
 }
@@ -60,13 +59,12 @@ func TestFillOmittedIndexingFlagsKeepsDefaults(t *testing.T) {
 	assert.True(t, kb.IndexingStrategy.VectorEnabled)
 	assert.True(t, kb.IndexingStrategy.KeywordEnabled)
 	assert.True(t, kb.IndexingStrategy.WikiEnabled)
-	assert.False(t, kb.IndexingStrategy.GraphEnabled)
 
 	raw = []byte(`{"indexing_strategy":{"vector_enabled":false,"keyword_enabled":false,` +
-		`"wiki_enabled":false,"graph_enabled":true}}`)
+		`"wiki_enabled":true}}`)
 	explicit := &types.KnowledgeBase{}
 	require.NoError(t, json.Unmarshal(raw, explicit))
 	fillOmittedIndexingFlags(raw, explicit)
 	assert.False(t, explicit.IndexingStrategy.VectorEnabled)
-	assert.True(t, explicit.IndexingStrategy.GraphEnabled)
+	assert.True(t, explicit.IndexingStrategy.WikiEnabled)
 }

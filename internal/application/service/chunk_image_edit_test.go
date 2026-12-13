@@ -64,7 +64,7 @@ type imageEditEngine struct {
 }
 
 func (*imageEditEngine) EngineType() types.RetrieverEngineType {
-	return types.SQLiteRetrieverEngineType
+	return types.RetrieverEngineType("sqlite")
 }
 
 func (*imageEditEngine) Support() []types.RetrieverType {
@@ -135,7 +135,7 @@ func TestEditImageEvidenceSurvivesConcurrentParentWrite(t *testing.T) {
 				RetrieverEngines: types.RetrieverEngines{
 					Engines: []types.RetrieverEngineParams{{
 						RetrieverType:       types.VectorRetrieverType,
-						RetrieverEngineType: types.SQLiteRetrieverEngineType,
+						RetrieverEngineType: types.RetrieverEngineType("sqlite"),
 					}},
 				},
 			})
@@ -244,7 +244,7 @@ func TestEditImageEvidenceRetriesOnlyItsTextIndex(t *testing.T) {
 		RetrieverEngines: types.RetrieverEngines{
 			Engines: []types.RetrieverEngineParams{{
 				RetrieverType:       types.VectorRetrieverType,
-				RetrieverEngineType: types.SQLiteRetrieverEngineType,
+				RetrieverEngineType: types.RetrieverEngineType("sqlite"),
 			}},
 		},
 	})

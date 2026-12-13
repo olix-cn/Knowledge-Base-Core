@@ -6,16 +6,16 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestRetrieverEngineMappingIncludesTencentVectorDBHybridCapabilities(t *testing.T) {
+func TestRetrieverEngineMappingIncludesQdrantHybridCapabilities(t *testing.T) {
 	mapping := GetRetrieverEngineMapping()
 
-	assert.Contains(t, mapping["tencent_vectordb"], RetrieverEngineParams{
+	assert.Contains(t, mapping["qdrant"], RetrieverEngineParams{
 		RetrieverType:       KeywordsRetrieverType,
-		RetrieverEngineType: TencentVectorDBRetrieverEngineType,
+		RetrieverEngineType: QdrantRetrieverEngineType,
 	})
-	assert.Contains(t, mapping["tencent_vectordb"], RetrieverEngineParams{
+	assert.Contains(t, mapping["qdrant"], RetrieverEngineParams{
 		RetrieverType:       VectorRetrieverType,
-		RetrieverEngineType: TencentVectorDBRetrieverEngineType,
+		RetrieverEngineType: QdrantRetrieverEngineType,
 	})
 }
 

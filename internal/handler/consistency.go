@@ -8,8 +8,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"knowledge-base-core/internal/application/repository"
+	"knowledge-base-core/internal/application/service/retriever"
 	apperrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/types"
+	"knowledge-base-core/internal/types/interfaces"
 )
 
 // Inspect a bounded page of live documents. Unknown external stores are
@@ -47,11 +49,18 @@ func (h *KnowledgeBaseHandler) Consistency(c *gin.Context) {
 		docs = docs[:25]
 		next = docs[24].ID
 	}
-	table := "embeddings"
-	if db.Name() == "sqlite" {
-		table = "lite_embeddings"
+	var probe retriever.IndexDiagnostics
+	if kb.NeedsEmbeddingModel() && h.engines != nil {
+		var engine interfaces.RetrieveEngineService
+		if kb.VectorStoreID == nil || *kb.VectorStoreID == "" {
+			engine, err = h.engines.GetRetrieveEngineService(types.QdrantRetrieverEngineType)
+		} else if owned, checkErr := h.storeOwnership.StoreOwnedBy(ctx, *kb.VectorStoreID, owner); checkErr == nil && owned {
+			engine, err = h.engines.GetOrLoadByStoreID(ctx, owner, *kb.VectorStoreID)
+		}
+		if err == nil {
+			probe = retriever.Diagnostics(engine)
+		}
 	}
-	local := (kb.VectorStoreID == nil || *kb.VectorStoreID == "") && db.Migrator().HasTable(table)
 	items := make([]gin.H, 0, len(docs))
 	for _, k := range docs {
 		row := gin.H{"knowledge_id": k.ID, "file_hash": k.FileHash, "status": k.ParseStatus, "storage_bytes": k.StorageSize,
@@ -81,9 +90,8 @@ func (h *KnowledgeBaseHandler) Consistency(c *gin.Context) {
 				}
 			}
 		}
-		if local && kb.NeedsEmbeddingModel() {
-			var n int64
-			if err := db.Table(table).Where("knowledge_base_id = ? AND knowledge_id = ?", kb.ID, k.ID).Count(&n).Error; err == nil {
+		if probe != nil {
+			if n, err := probe.CountDocument(ctx, kb.ID, k.ID); err == nil {
 				row["vectors"] = n
 				if n == 0 && count > 0 && k.StorageSize > 0 {
 					row["index_mismatch"] = true

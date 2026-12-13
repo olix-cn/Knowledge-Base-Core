@@ -180,7 +180,6 @@ func (s tableSummaryUnavailableFile) GetFile(context.Context, string) (io.ReadCl
 }
 
 func TestDataTableSummaryHandleProcessesLiveKnowledgeAfterResourcePreparation(t *testing.T) {
-	t.Setenv("RETRIEVE_DRIVER", "")
 	f := newDocumentWriteFixture(t)
 	require.NoError(t, f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Update("file_type", "csv").Error)
 	fileErr := errors.New("storage temporarily unavailable")
@@ -193,6 +192,7 @@ func TestDataTableSummaryHandleProcessesLiveKnowledgeAfterResourcePreparation(t 
 		fileService:          tableSummaryUnavailableFile{err: fileErr},
 	}
 
+	require.NoError(t, worker.retrieveEngine.Register(&fakeRetrieveEngineService{engineType: types.QdrantRetrieverEngineType, support: []types.RetrieverType{types.KeywordsRetrieverType, types.VectorRetrieverType}}))
 	err := worker.Handle(context.Background(), tableSummaryTask(t, 7, "doc"))
 
 	// A live document must pass resource preparation and still report an

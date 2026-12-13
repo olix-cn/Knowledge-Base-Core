@@ -58,19 +58,19 @@ func TestHasMixedEngineTypes(t *testing.T) {
 	}{
 		{"empty", nil, false},
 		{"single", []*types.RetrieveResult{
-			{RetrieverEngineType: types.PostgresRetrieverEngineType},
+			{RetrieverEngineType: types.RetrieverEngineType("postgres")},
 		}, false},
 		{"two same", []*types.RetrieveResult{
-			{RetrieverEngineType: types.PostgresRetrieverEngineType},
-			{RetrieverEngineType: types.PostgresRetrieverEngineType},
+			{RetrieverEngineType: types.RetrieverEngineType("postgres")},
+			{RetrieverEngineType: types.RetrieverEngineType("postgres")},
 		}, false},
 		{"two different", []*types.RetrieveResult{
-			{RetrieverEngineType: types.PostgresRetrieverEngineType},
-			{RetrieverEngineType: types.ElasticsearchRetrieverEngineType},
+			{RetrieverEngineType: types.RetrieverEngineType("postgres")},
+			{RetrieverEngineType: types.RetrieverEngineType("elasticsearch")},
 		}, true},
 		{"empty + nonempty engine", []*types.RetrieveResult{
 			{RetrieverEngineType: ""},
-			{RetrieverEngineType: types.PostgresRetrieverEngineType},
+			{RetrieverEngineType: types.RetrieverEngineType("postgres")},
 		}, true},
 	}
 	for _, tc := range cases {
@@ -84,16 +84,7 @@ func TestHasMixedEngineTypes(t *testing.T) {
 func TestIsKnownEngineType(t *testing.T) {
 	t.Parallel()
 	known := []types.RetrieverEngineType{
-		types.PostgresRetrieverEngineType,
-		types.ElasticsearchRetrieverEngineType,
-		types.ElasticFaissRetrieverEngineType,
-		types.MilvusRetrieverEngineType,
 		types.QdrantRetrieverEngineType,
-		types.WeaviateRetrieverEngineType,
-		types.SQLiteRetrieverEngineType,
-		types.InfinityRetrieverEngineType,
-		types.TencentVectorDBRetrieverEngineType,
-		types.DorisRetrieverEngineType,
 	}
 	for _, k := range known {
 		if !isKnownEngineType(k) {
@@ -517,7 +508,7 @@ func TestRetrieveFromStores_Empty(t *testing.T) {
 func TestRetrieveFromStores_SingleGroupFastPath(t *testing.T) {
 	t.Parallel()
 	fake := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned: []*types.IndexWithScore{
 			{ChunkID: "c1", Score: 0.8},
@@ -537,7 +528,7 @@ func TestRetrieveFromStores_SingleGroupFastPath(t *testing.T) {
 		[]*storeGroup{g}, retriever.EngineAwareNormalizer{})
 	require.NoError(t, err)
 	require.Len(t, res, 1)
-	assert.Equal(t, types.PostgresRetrieverEngineType, res[0].RetrieverEngineType)
+	assert.Equal(t, types.RetrieverEngineType("postgres"), res[0].RetrieverEngineType)
 	assert.Equal(t, 1, int(fake.retrieveCalls.Load()))
 
 	// Single-group raw scores must NOT be normalized (passthrough native scale).
@@ -549,12 +540,12 @@ func TestRetrieveFromStores_SingleGroupFastPath(t *testing.T) {
 func TestRetrieveFromStores_MultiGroupParallel_Concat(t *testing.T) {
 	t.Parallel()
 	fakeA := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "a1", Score: 0.6}},
 	}
 	fakeB := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType, // same engine type
+		engineType: types.RetrieverEngineType("postgres"), // same engine type
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "b1", Score: 0.4}},
 	}
@@ -596,12 +587,12 @@ func TestRetrieveFromStores_MixedEngine_Normalizes(t *testing.T) {
 	// so vector scores pass through clamp01, which only floors a negative
 	// cosine at 0 and guards NaN/Inf.
 	fakeES := &fakeRetrieveEngineService{
-		engineType: types.ElasticsearchRetrieverEngineType,
+		engineType: types.RetrieverEngineType("elasticsearch"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "es1", Score: 1.0}}, // top cosine
 	}
 	fakePG := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "pg1", Score: 0.9}},
 	}
@@ -629,12 +620,12 @@ func TestRetrieveFromStores_MixedEngine_Normalizes(t *testing.T) {
 	// (below PG 0.8, so PG out-ranks ES — the property the old cosine-shift
 	// test asserted, restated for the passthrough policy).
 	fakeES2 := &fakeRetrieveEngineService{
-		engineType: types.ElasticsearchRetrieverEngineType,
+		engineType: types.RetrieverEngineType("elasticsearch"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "es2", Score: 0.3}},
 	}
 	fakePG2 := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "pg2", Score: 0.8}},
 	}
@@ -657,7 +648,7 @@ func TestRetrieveFromStores_MixedEngine_Normalizes(t *testing.T) {
 	// to be shifted to (0.3 + 1) / 2 = 0.65 and out-rank a PG hit at 0.6),
 	// and a negative cosine is floored at 0.
 	fakeMilvus := &fakeRetrieveEngineService{
-		engineType: types.MilvusRetrieverEngineType,
+		engineType: types.RetrieverEngineType("milvus"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned: []*types.IndexWithScore{
 			{ChunkID: "mv1", Score: 0.3},
@@ -665,7 +656,7 @@ func TestRetrieveFromStores_MixedEngine_Normalizes(t *testing.T) {
 		},
 	}
 	fakePG3 := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "pg3", Score: 0.8}},
 	}
@@ -692,12 +683,12 @@ func TestRetrieveFromStores_KeywordPassthroughOnMixed(t *testing.T) {
 	// types, the keyword score is NOT rescaled (BM25 unbounded — RRF
 	// fusion handles via rank).
 	fakeES := &fakeRetrieveEngineService{
-		engineType: types.ElasticsearchRetrieverEngineType,
+		engineType: types.RetrieverEngineType("elasticsearch"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "v1", Score: 1.0}},
 	}
 	fakePGKW := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.KeywordsRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "k1", Score: 14.3}}, // BM25
 	}
@@ -723,12 +714,12 @@ func TestRetrieveFromStores_KeywordPassthroughOnMixed(t *testing.T) {
 func TestRetrieveFromStores_OneGroupFails_AllFail(t *testing.T) {
 	t.Parallel()
 	fakeOK := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "ok1", Score: 0.5}},
 	}
 	fakeBad := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		cannedErr:  stderrors.New("simulated retrieve failure"),
 	}
@@ -755,12 +746,12 @@ func TestRetrieveFromStores_PerGroupTimeout(t *testing.T) {
 	t.Setenv("MULTI_STORE_RETRIEVE_TIMEOUT_SEC", "1")
 
 	fakeSlow := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		sleep:      3 * time.Second, // exceeds 1s timeout
 	}
 	fakeFast := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "fast1", Score: 0.7}},
 	}
@@ -879,7 +870,7 @@ func TestAuthorizeKBAccess_EmptyKBs_OK(t *testing.T) {
 func TestIterativeRetrieve_PropagatesTypedAppError(t *testing.T) {
 	t.Parallel()
 	bad := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		cannedErr:  stderrors.New("simulated retrieve failure"),
 	}
@@ -902,7 +893,7 @@ func TestIterativeRetrieve_PropagatesTypedAppError(t *testing.T) {
 func TestApplyFAQPostProcessing_PropagatesError(t *testing.T) {
 	t.Parallel()
 	bad := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		cannedErr:  stderrors.New("simulated retrieve failure"),
 	}
@@ -972,12 +963,12 @@ func TestIsParentCancelled(t *testing.T) {
 func TestRetrieveFromStores_IterativePattern_NoInternalRace(t *testing.T) {
 	t.Parallel()
 	fakeA := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "a", Score: 0.5}},
 	}
 	fakeB := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "b", Score: 0.3}},
 	}
@@ -1012,7 +1003,7 @@ func TestRetrieveFromStores_IterativePattern_NoInternalRace(t *testing.T) {
 func TestApplyFAQPostProcessing_TriggerJudgesEachList(t *testing.T) {
 	t.Parallel()
 	bad := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 		cannedErr:  stderrors.New("simulated retrieve failure"),
 	}

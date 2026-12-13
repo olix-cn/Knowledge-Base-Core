@@ -96,12 +96,11 @@ var startupEnvVars = []envVarSpec{
 	{name: "MINIO_ENDPOINT"},
 	{name: "MINIO_BUCKET_NAME"},
 	{name: "MINIO_SECRET_ACCESS_KEY", sensitive: true},
-	{name: "TOS_ENDPOINT"},
-	{name: "TOS_BUCKET_NAME"},
-	{name: "TOS_SECRET_KEY", sensitive: true},
 	// External services
 	{name: "DOCREADER_ADDR"},
 	{name: "RETRIEVE_DRIVER"},
+	{name: "QDRANT_HOST"},
+	{name: "QDRANT_PORT"},
 }
 
 // LogStartupEnv prints a single banner block summarising the curated set

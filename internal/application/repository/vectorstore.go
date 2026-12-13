@@ -29,7 +29,7 @@ func (r *vectorStoreRepository) Create(ctx context.Context, store *types.VectorS
 func (r *vectorStoreRepository) GetByID(ctx context.Context, tenantID uint64, id string) (*types.VectorStore, error) {
 	var store types.VectorStore
 	if err := r.db.WithContext(ctx).Where(
-		"id = ? AND tenant_id = ?", id, tenantID,
+		"id = ? AND tenant_id = ? AND engine_type = ?", id, tenantID, types.QdrantRetrieverEngineType,
 	).First(&store).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -43,7 +43,7 @@ func (r *vectorStoreRepository) GetByID(ctx context.Context, tenantID uint64, id
 func (r *vectorStoreRepository) List(ctx context.Context, tenantID uint64) ([]*types.VectorStore, error) {
 	var stores []*types.VectorStore
 	if err := r.db.WithContext(ctx).Where(
-		"tenant_id = ?", tenantID,
+		"tenant_id = ? AND engine_type=?", tenantID, types.QdrantRetrieverEngineType,
 	).Order("created_at DESC").Find(&stores).Error; err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (r *vectorStoreRepository) UpdateConnectionConfig(ctx context.Context, stor
 // Delete soft-deletes a vector store
 func (r *vectorStoreRepository) Delete(ctx context.Context, tenantID uint64, id string) error {
 	return r.db.WithContext(ctx).Where(
-		"id = ? AND tenant_id = ?", id, tenantID,
+		"id = ? AND tenant_id = ? AND engine_type = ?", id, tenantID, types.QdrantRetrieverEngineType,
 	).Delete(&types.VectorStore{}).Error
 }
 

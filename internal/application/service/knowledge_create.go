@@ -28,16 +28,6 @@ func (s *knowledgeService) CreateKnowledgeFromFile(ctx context.Context,
 	customFileName string, tagIDs []string, channel string,
 	processOverrides *types.KnowledgeProcessOverrides,
 ) (*types.Knowledge, error) {
-	return s.createKnowledgeFromFile(ctx, kbID, file, metadata, enableMultimodel, customFileName,
-		tagIDs, channel, processOverrides, nil)
-}
-
-func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
-	kbID string, file *multipart.FileHeader, metadata map[string]string, enableMultimodel *bool,
-	customFileName string, tagIDs []string, channel string,
-	processOverrides *types.KnowledgeProcessOverrides,
-	replacement *knowledgeReplacement,
-) (*types.Knowledge, error) {
 	logger.Info(ctx, "Start creating knowledge from file")
 
 	// Use custom filename if provided, otherwise use original filename. Folder
@@ -110,14 +100,7 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		FileSize: file.Size,
 		FileHash: hash,
 	}
-	// Same-bytes files from different source identities are still distinct
-	// documents (GitLab README templates, copied Confluence pages). Scope the
-	// hash check to datasource_id + external_id so retries stay idempotent.
-	if usesSourceIdentityDuplicateCheck(channel) {
-		checkParams.DataSourceID = metadata["datasource_id"]
-		checkParams.ExternalID = metadata["external_id"]
-	}
-	exists, existingKnowledge, err := s.checkKnowledgeForCreation(ctx, tenantID, kbID, replacement, checkParams)
+	exists, existingKnowledge, err := s.repo.CheckKnowledgeExists(ctx, tenantID, kbID, checkParams)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to check knowledge existence: %v", err)
 		return nil, err
@@ -134,7 +117,7 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 
 	// Check storage quota
 	tenantInfo := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
-	if tenantInfo.StorageQuota > 0 && knowledgeCreationStorageUsed(tenantInfo, replacement) >= tenantInfo.StorageQuota {
+	if tenantInfo.StorageQuota > 0 && tenantInfo.StorageUsed >= tenantInfo.StorageQuota {
 		logger.Error(ctx, "Storage quota exceeded")
 		return nil, types.NewStorageQuotaExceededError()
 	}
@@ -214,18 +197,16 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 
 	// Save knowledge record to database after the file is safely stored.
 	logger.Info(ctx, "Saving knowledge record to database")
-	if err := s.persistKnowledgeForCreation(ctx, knowledge, replacement); err != nil {
+	if err := s.repo.CreateKnowledge(ctx, knowledge); err != nil {
 		logger.Errorf(ctx, "Failed to create knowledge record, ID: %s, error: %v", knowledge.ID, err)
-		if replacement == nil || !replacement.keepFile {
-			if deleteErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), filePath); deleteErr != nil {
-				logger.Errorf(ctx, "Failed to delete saved file after knowledge creation failed, path: %s, error: %v",
-					filePath, deleteErr)
-			}
+		if deleteErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), filePath); deleteErr != nil {
+			logger.Errorf(ctx, "Failed to delete saved file after knowledge creation failed, path: %s, error: %v",
+				filePath, deleteErr)
 		}
 		return nil, err
 	}
 	// Set tag relations
-	if err := s.attachCreationTags(ctx, knowledge, tagIDs, replacement); err != nil {
+	if err := s.setAndAttachKnowledgeTags(ctx, knowledge.TenantID, knowledge.KnowledgeBaseID, knowledge, tagIDs); err != nil {
 		logger.Errorf(ctx, "Failed to set knowledge tags, knowledge ID: %s, error: %v", knowledge.ID, err)
 		return nil, err
 	}
@@ -296,8 +277,9 @@ func (s *knowledgeService) createKnowledgeFromFile(ctx context.Context,
 		info.Queue,
 		knowledge.ID,
 	)
-
-	enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, knowledge.ID, safeFilename, getFileType(safeFilename), kb.SummaryModelID, kb.EmbeddingModelID)
+	if tableSummaryEnabled(kb, knowledge) {
+		enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, knowledge.ID, safeFilename, getFileType(safeFilename), kb.SummaryModelID, kb.EmbeddingModelID)
+	}
 
 	logger.Infof(ctx, "Knowledge from file created successfully, ID: %s", knowledge.ID)
 	return knowledge, nil
@@ -324,24 +306,14 @@ func (s *knowledgeService) CreateKnowledgeFromURL(ctx context.Context,
 	title string, tagIDs []string, channel string,
 	processOverrides *types.KnowledgeProcessOverrides,
 ) (*types.Knowledge, error) {
-	return s.createKnowledgeFromURL(ctx, kbID, rawURL, fileName, fileType, enableMultimodel,
-		title, tagIDs, channel, processOverrides, nil)
-}
-
-func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
-	kbID string, rawURL string, fileName string, fileType string, enableMultimodel *bool,
-	title string, tagIDs []string, channel string,
-	processOverrides *types.KnowledgeProcessOverrides,
-	replacement *knowledgeReplacement,
-) (*types.Knowledge, error) {
 	logger.Info(ctx, "Start creating knowledge from URL")
 	logger.Infof(ctx, "Knowledge base ID: %s, URL: %s", kbID, rawURL)
 
 	// Route to file_url logic when the URL points to a downloadable file
 	if isFileURL(rawURL, fileName, fileType) {
-		return s.createKnowledgeFromFileURLWithReplacement(
+		return s.createKnowledgeFromFileURL(
 			ctx, kbID, rawURL, fileName, fileType, enableMultimodel,
-			title, tagIDs, channel, processOverrides, replacement,
+			title, tagIDs, channel, processOverrides,
 		)
 	}
 
@@ -376,7 +348,7 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
 	logger.Infof(ctx, "Checking if URL exists, tenant ID: %d", tenantID)
 	fileHash := calculateStr(url)
-	exists, existingKnowledge, err := s.checkKnowledgeForCreation(ctx, tenantID, kbID, replacement,
+	exists, existingKnowledge, err := s.repo.CheckKnowledgeExists(ctx, tenantID, kbID,
 		&types.KnowledgeCheckParams{
 			Type:     "url",
 			URL:      url,
@@ -400,7 +372,7 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 
 	// Check storage quota
 	tenantInfo := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
-	if tenantInfo.StorageQuota > 0 && knowledgeCreationStorageUsed(tenantInfo, replacement) >= tenantInfo.StorageQuota {
+	if tenantInfo.StorageQuota > 0 && tenantInfo.StorageUsed >= tenantInfo.StorageQuota {
 		logger.Error(ctx, "Storage quota exceeded")
 		return nil, types.NewStorageQuotaExceededError()
 	}
@@ -431,12 +403,12 @@ func (s *knowledgeService) createKnowledgeFromURL(ctx context.Context,
 		return nil, err
 	}
 
-	if err := s.persistKnowledgeForCreation(ctx, knowledge, replacement); err != nil {
+	if err := s.repo.CreateKnowledge(ctx, knowledge); err != nil {
 		logger.Errorf(ctx, "Failed to create knowledge record: %v", err)
 		return nil, err
 	}
 	// Set tag relations
-	if err := s.attachCreationTags(ctx, knowledge, tagIDs, replacement); err != nil {
+	if err := s.setAndAttachKnowledgeTags(ctx, knowledge.TenantID, knowledge.KnowledgeBaseID, knowledge, tagIDs); err != nil {
 		logger.Errorf(ctx, "Failed to set knowledge tags, knowledge ID: %s, error: %v", knowledge.ID, err)
 		return nil, err
 	}
@@ -532,20 +504,10 @@ func extractFileNameFromContentDisposition(header string) string {
 }
 
 // createKnowledgeFromFileURL is the internal implementation for file URL knowledge creation.
-// The replacement-aware variant shares the pipeline for datasource updates.
 func (s *knowledgeService) createKnowledgeFromFileURL(
 	ctx context.Context, kbID, fileURL, fileName, fileType string,
 	enableMultimodel *bool, title string, tagIDs []string, channel string,
 	processOverrides *types.KnowledgeProcessOverrides,
-) (*types.Knowledge, error) {
-	return s.createKnowledgeFromFileURLWithReplacement(ctx, kbID, fileURL, fileName, fileType,
-		enableMultimodel, title, tagIDs, channel, processOverrides, nil)
-}
-
-func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
-	ctx context.Context, kbID, fileURL, fileName, fileType string,
-	enableMultimodel *bool, title string, tagIDs []string, channel string,
-	processOverrides *types.KnowledgeProcessOverrides, replacement *knowledgeReplacement,
 ) (*types.Knowledge, error) {
 	logger.Info(ctx, "Start creating knowledge from file URL")
 	logger.Infof(ctx, "Knowledge base ID: %s, file URL: %s", kbID, fileURL)
@@ -612,7 +574,7 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 	// Check for duplicate (by URL hash)
 	tenantID := ctx.Value(types.TenantIDContextKey).(uint64)
 	fileHash := calculateStr(fileURL)
-	exists, existingKnowledge, err := s.checkKnowledgeForCreation(ctx, tenantID, kbID, replacement,
+	exists, existingKnowledge, err := s.repo.CheckKnowledgeExists(ctx, tenantID, kbID,
 		&types.KnowledgeCheckParams{
 			Type:     "file_url",
 			URL:      fileURL,
@@ -635,7 +597,7 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 
 	// Check storage quota
 	tenantInfo := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
-	if tenantInfo.StorageQuota > 0 && knowledgeCreationStorageUsed(tenantInfo, replacement) >= tenantInfo.StorageQuota {
+	if tenantInfo.StorageQuota > 0 && tenantInfo.StorageUsed >= tenantInfo.StorageQuota {
 		logger.Error(ctx, "Storage quota exceeded")
 		return nil, types.NewStorageQuotaExceededError()
 	}
@@ -673,12 +635,12 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 		}
 	}
 
-	if err := s.persistKnowledgeForCreation(ctx, knowledge, replacement); err != nil {
+	if err := s.repo.CreateKnowledge(ctx, knowledge); err != nil {
 		logger.Errorf(ctx, "Failed to create knowledge record: %v", err)
 		return nil, err
 	}
 	// Set tag relations
-	if err := s.attachCreationTags(ctx, knowledge, tagIDs, replacement); err != nil {
+	if err := s.setAndAttachKnowledgeTags(ctx, knowledge.TenantID, knowledge.KnowledgeBaseID, knowledge, tagIDs); err != nil {
 		logger.Errorf(ctx, "Failed to set knowledge tags, knowledge ID: %s, error: %v", knowledge.ID, err)
 		return nil, err
 	}
@@ -739,8 +701,9 @@ func (s *knowledgeService) createKnowledgeFromFileURLWithReplacement(
 			"processing_status": "pending", "task_id": info.ID, "trigger": kbActivityTrigger(ctx),
 		})
 	logger.Infof(ctx, "Enqueued file URL process task: id=%s queue=%s knowledge_id=%s", info.ID, info.Queue, knowledge.ID)
-
-	enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, knowledge.ID, fileName, fileType, kb.SummaryModelID, kb.EmbeddingModelID)
+	if tableSummaryEnabled(kb, knowledge) {
+		enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, knowledge.ID, fileName, fileType, kb.SummaryModelID, kb.EmbeddingModelID)
+	}
 
 	logger.Infof(ctx, "Knowledge from file URL created successfully, ID: %s", knowledge.ID)
 	return knowledge, nil
@@ -1193,15 +1156,6 @@ func (s *knowledgeService) markKnowledgeEnqueueFailed(ctx context.Context, knowl
 	knowledge.ErrorMessage = "Failed to enqueue processing task"
 	if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
 		logger.Errorf(ctx, "Failed to mark knowledge as failed after enqueue error: %v", err)
-	}
-}
-
-func usesSourceIdentityDuplicateCheck(channel string) bool {
-	switch channel {
-	case types.ConnectorTypeGitLab, types.ChannelConfluence, types.ChannelSeafile, types.ChannelNextcloud:
-		return true
-	default:
-		return false
 	}
 }
 

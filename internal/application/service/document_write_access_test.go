@@ -129,17 +129,6 @@ func (r *documentChunkSpy) ListImageInfoByKnowledgeIDs(
 	return r.ChunkRepository.ListImageInfoByKnowledgeIDs(ctx, tenant, ids)
 }
 
-type documentGraphSpy struct {
-	interfaces.RetrieveGraphRepository
-	err   error
-	calls int
-}
-
-func (r *documentGraphSpy) DelGraph(context.Context, []types.NameSpace) error {
-	r.calls++
-	return r.err
-}
-
 type documentTenantSpy struct {
 	interfaces.TenantRepository
 	adjustments []int64
@@ -174,7 +163,6 @@ type documentWriteFixture struct {
 	repo      *documentKnowledgeSpy
 	chunkRepo *documentChunkSpy
 	kbs       *documentKBLookup
-	graph     *documentGraphSpy
 	files     *documentFileSpy
 	tenants   *documentTenantSpy
 	db        *gorm.DB
@@ -247,14 +235,13 @@ func newDocumentWriteFixture(t *testing.T) *documentWriteFixture {
 		require.NoError(t, db.Create(row).Error)
 	}
 	require.NoError(t, db.Create(&types.KnowledgeTag{ID: "tag", TenantID: 7, KnowledgeBaseID: "kb", Name: "tag"}).Error)
-	graph, files, tenants := &documentGraphSpy{}, &documentFileSpy{}, &documentTenantSpy{}
+	files, tenants := &documentFileSpy{}, &documentTenantSpy{}
 	chunks := &chunkService{chunkRepository: chunkRepo, knowledgeRepo: repo, kbRepository: documentKBRepo{lookup: kbs}}
 	svc := &knowledgeService{
 		repo:         repo,
 		chunkRepo:    chunkRepo,
 		chunkService: chunks,
 		kbService:    kbs,
-		graphEngine:  graph,
 		fileSvc:      files,
 		tenantRepo:   tenants,
 		tagRepo:      repository.NewKnowledgeTagRepository(db),
@@ -277,7 +264,6 @@ func newDocumentWriteFixture(t *testing.T) *documentWriteFixture {
 		repo:      repo,
 		chunkRepo: chunkRepo,
 		kbs:       kbs,
-		graph:     graph,
 		files:     files,
 		tenants:   tenants,
 		db:        db,
@@ -296,7 +282,6 @@ func (f *documentWriteFixture) requireNoWrites(t *testing.T) {
 	t.Helper()
 	require.Zero(t, f.repo.writes)
 	require.Zero(t, f.chunkRepo.writes)
-	require.Zero(t, f.graph.calls)
 	require.Empty(t, f.files.deleted)
 }
 
@@ -629,7 +614,6 @@ func TestDeleteCheckpointRejectsChangedOrDeletedDocument(t *testing.T) {
 				require.NoError(t, f.db.Where("id = ?", "doc").Delete(&types.Knowledge{}).Error)
 			}
 			require.Error(t, f.svc.executeKnowledgeDelete(plan, true))
-			require.Zero(t, f.graph.calls)
 			require.Zero(t, f.chunkRepo.writes)
 			require.Empty(t, f.files.deleted)
 			row, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc")

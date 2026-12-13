@@ -74,13 +74,13 @@ func TestRetrieveFromStores_MultiGroupKeepsPartialResults(t *testing.T) {
 	ctx, logs := captureServiceLogs(t)
 	cause := stderrors.New("milvus keyword search failed in 2 of 3 matched collections")
 	partial := &fakeRetrieveEngineService{
-		engineType:      types.MilvusRetrieverEngineType,
+		engineType:      types.RetrieverEngineType("milvus"),
 		support:         []types.RetrieverType{types.KeywordsRetrieverType},
 		canned:          []*types.IndexWithScore{{ChunkID: "partial-1", Score: 0.4}},
 		cannedResultErr: cause,
 	}
 	clean := &fakeRetrieveEngineService{
-		engineType: types.MilvusRetrieverEngineType,
+		engineType: types.RetrieverEngineType("milvus"),
 		support:    []types.RetrieverType{types.KeywordsRetrieverType},
 		canned:     []*types.IndexWithScore{{ChunkID: "clean-1", Score: 0.6}},
 	}

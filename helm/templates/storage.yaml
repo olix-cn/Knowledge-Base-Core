@@ -1,0 +1,75 @@
+{{- range $kind := list "minio" "qdrant" }}
+{{- $config := index $.Values $kind }}
+{{- $name := printf "%s-%s" (include "knowledge-base-core.fullname" $) $kind }}
+{{- $minio := eq $kind "minio" }}
+{{- $port := ternary 9000 6334 $minio }}
+{{- if $config.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+    - port: {{ $port }}
+      targetPort: {{ $port }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+    spec:
+      containers:
+        - name: {{ $kind }}
+          image: "{{ $config.image.repository }}:{{ $config.image.tag }}"
+          {{- if $minio }}
+          args: ["server", "/data"]
+          env:
+            - name: MINIO_ROOT_USER
+              value: {{ $config.rootUser | quote }}
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "knowledge-base-core.secretName" $ }}
+                  key: MINIO_SECRET_ACCESS_KEY
+          {{- end }}
+          readinessProbe:
+            tcpSocket:
+              port: {{ $port }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ ternary "/data" "/qdrant/storage" $minio }}
+      {{- if not $config.persistence.enabled }}
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- end }}
+  {{- if $config.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $.Values.global.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $config.persistence.size }}
+  {{- end }}
+{{- end }}
+{{- end }}

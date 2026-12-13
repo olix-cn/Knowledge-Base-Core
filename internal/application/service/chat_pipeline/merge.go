@@ -101,22 +101,12 @@ func (p *PluginMerge) selectInputResults(ctx context.Context, pipeline *types.Re
 		return result[i].Score > result[j].Score
 	})
 	if k := pipeline.RerankTopK; k > 0 && len(result) > k {
-		// Graph hits have no retrieval score (0) and would always fall
-		// below the cut; entity search already bounds how many it adds.
-		kept := result[:k:k]
-		for _, r := range result[k:] {
-			if r.MatchType == types.MatchTypeGraph {
-				kept = append(kept, r)
-			}
-		}
 		// This cut already hides candidates from the prompt, so record it
 		// here: with rerank skipped there is nothing left for FILTER_TOP_K to
 		// cut, and without the record the model would read a subset as the
 		// complete result set.
-		if len(kept) < len(result) {
-			pipeline.RecordRetrievalCut(types.RetrievalStageMerge, len(result))
-		}
-		result = kept
+		pipeline.RecordRetrievalCut(types.RetrievalStageMerge, len(result))
+		result = result[:k:k]
 	}
 	pipelineWarn(ctx, "Merge", "fallback", map[string]interface{}{
 		"reason":    "empty_rerank_result",

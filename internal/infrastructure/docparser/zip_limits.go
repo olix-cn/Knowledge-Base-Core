@@ -37,7 +37,7 @@ var errResultPackageTooLarge = errors.New("result package exceeds maximum size")
 // than limit instead of buffering it. A non-positive limit falls back to
 // maxResultPackageBytes.
 //
-// Mirrors readCapped in the datasource connectors and internal/infrastructure
+// Mirrors readCapped in internal/infrastructure
 // /web_search: read one byte past the cap so an oversized body is distinguishable
 // from one that merely failed to read.
 func readResultPackage(body io.Reader, limit int64) ([]byte, error) {

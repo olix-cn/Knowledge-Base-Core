@@ -269,7 +269,7 @@ func validateCredential(caps, kbIDs []string, platform, allKBs bool) error {
 				continue
 			}
 		case types.APIKeyCapabilityManageKnowledgeBases, types.APIKeyCapabilityManageModels,
-			types.APIKeyCapabilityManageDataSources, types.APIKeyCapabilityManageVectorStores,
+			types.APIKeyCapabilityManageVectorStores,
 			types.APIKeyCapabilityManageStorageBackends, types.APIKeyCapabilityManageTenantSettings:
 			if !platform {
 				continue

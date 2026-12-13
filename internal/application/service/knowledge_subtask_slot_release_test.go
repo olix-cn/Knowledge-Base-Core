@@ -2,15 +2,12 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 
-	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
 
@@ -63,59 +60,4 @@ func TestReleaseSubtaskSlotIgnoresCallerCancellation(t *testing.T) {
 
 	require.NoError(t, releaseSubtaskSlot(ctx, repo, "k-1", 0))
 	assert.Equal(t, 1, repo.successes)
-}
-
-type shortfallReleaseRepo struct {
-	wikiEnqueueFailureKnowledgeRepo
-	flaky flakyFinalizeRepo
-}
-
-func (r *shortfallReleaseRepo) FinalizeSubtask(ctx context.Context, id string, attempt int) (int, bool, error) {
-	return r.flaky.FinalizeSubtask(ctx, id, attempt)
-}
-
-// Post-process releases one slot per subtask it planned but could not
-// enqueue. A release that fails for good must not abandon the rest: each
-// remaining slot has no other owner.
-func TestKnowledgePostProcessIgnoresLegacyGraphSlots(t *testing.T) {
-	const knowledgeID = "knowledge-shortfall"
-	const kbID = "kb-shortfall"
-	repo := &shortfallReleaseRepo{
-		wikiEnqueueFailureKnowledgeRepo: wikiEnqueueFailureKnowledgeRepo{knowledge: &types.Knowledge{
-			ID: knowledgeID, TenantID: 7, KnowledgeBaseID: kbID, ParseStatus: types.ParseStatusProcessing,
-		}},
-		flaky: flakyFinalizeRepo{failures: subtaskSlotReleaseAttempts},
-	}
-	chunk := func(id, content string) *types.Chunk {
-		return &types.Chunk{
-			ID: id, TenantID: 7, KnowledgeID: knowledgeID, KnowledgeBaseID: kbID,
-			ChunkType: types.ChunkTypeText, Content: content,
-		}
-	}
-	queue := &wikiEnqueueFailureTaskQueue{}
-	svc := &KnowledgePostProcessService{
-		knowledgeRepo: repo,
-		kbService: &wikiEnqueueFailureKBService{kb: &types.KnowledgeBase{
-			ID: kbID, TenantID: 7,
-			IndexingStrategy: types.IndexingStrategy{GraphEnabled: true},
-			ExtractConfig:    &types.ExtractConfig{Enabled: true},
-		}},
-		chunkRepo: &wikiEnqueueFailureChunkRepo{chunks: []*types.Chunk{
-			chunk("c-1", "Contract between Alice and Bob."),
-			chunk("c-2", "Payment is due in thirty days."),
-		}},
-		taskEnqueuer: queue,
-	}
-	payload, err := json.Marshal(types.KnowledgePostProcessPayload{
-		TenantID: 7, KnowledgeID: knowledgeID, KnowledgeBaseID: kbID,
-	})
-	require.NoError(t, err)
-
-	err = svc.Handle(context.Background(), asynq.NewTask(types.TypeKnowledgePostProcess, payload))
-
-	require.NoError(t, err)
-	assert.Equal(t, 1, repo.expectedSubtasks)
-	assert.Equal(t, []string{types.TypeSummaryGeneration}, queue.taskTypes)
-	assert.Zero(t, repo.flaky.calls)
-	assert.Zero(t, repo.flaky.successes)
 }

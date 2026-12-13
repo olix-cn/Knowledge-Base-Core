@@ -18,7 +18,6 @@ services:
     ports:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8080}:8080"
     volumes:
-      - data-files:/data/files
       - docreader-tmp:/tmp/docreader:ro
       - ./config/config.yaml:/app/config/config.yaml
       # Optional: declarative built-in models. Copy config/builtin_models.yaml.example
@@ -66,16 +65,6 @@ services:
       - KB_CORE_OUTBOUND_DIAL_TIMEOUT=${KB_CORE_OUTBOUND_DIAL_TIMEOUT:-}
       # 启动时自动执行数据库迁移；设为 false 禁用，默认启用
       - AUTO_MIGRATE=${AUTO_MIGRATE:-true}
-      # ========== 对象存储 - 腾讯云 COS ==========
-      - COS_SECRET_ID=${COS_SECRET_ID:-}
-      - COS_SECRET_KEY=${COS_SECRET_KEY:-}
-      - COS_REGION=${COS_REGION:-}
-      - COS_BUCKET_NAME=${COS_BUCKET_NAME:-}
-      - COS_APP_ID=${COS_APP_ID:-}
-      - COS_PATH_PREFIX=${COS_PATH_PREFIX:-}
-      - COS_TEMP_BUCKET_NAME=${COS_TEMP_BUCKET_NAME:-}
-      - COS_TEMP_REGION=${COS_TEMP_REGION:-}
-
       - KB_CORE_TENANT_DEFAULT_STORAGE_QUOTA_GB=${KB_CORE_TENANT_DEFAULT_STORAGE_QUOTA_GB:-10}
       - KB_CORE_TENANT_DEFAULT_STORAGE_QUOTA_MB=${KB_CORE_TENANT_DEFAULT_STORAGE_QUOTA_MB:-0}
       # 审计日志保留天数（0 禁用清理，默认 90）
@@ -91,37 +80,12 @@ services:
       # SQLite 驱动时使用（DB_DRIVER=sqlite）；postgres 驱动忽略
       # - DB_PATH=${DB_PATH:-}
       # 向量库 / 检索引擎
-      - RETRIEVE_DRIVER=${RETRIEVE_DRIVER:-postgres}
-      - ELASTICSEARCH_ADDR=${ELASTICSEARCH_ADDR:-}
-      - ELASTICSEARCH_USERNAME=${ELASTICSEARCH_USERNAME:-}
-      - ELASTICSEARCH_PASSWORD=${ELASTICSEARCH_PASSWORD:-}
-      - ELASTICSEARCH_INDEX=${ELASTICSEARCH_INDEX:-}
+      - RETRIEVE_DRIVER=${RETRIEVE_DRIVER:-qdrant}
       - QDRANT_HOST=${QDRANT_HOST:-qdrant}
       - QDRANT_PORT=${QDRANT_PORT:-6334}
       - QDRANT_COLLECTION=${QDRANT_COLLECTION:-kbcore_embeddings}
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - QDRANT_USE_TLS=${QDRANT_USE_TLS:-false}
-      - MILVUS_ADDRESS=${MILVUS_ADDRESS:-milvus:19530}
-      - MILVUS_COLLECTION=${MILVUS_COLLECTION:-kbcore_embeddings}
-      - MILVUS_METRIC_TYPE=${MILVUS_METRIC_TYPE:-IP}
-      - MILVUS_USERNAME=${MILVUS_USERNAME:-}
-      - MILVUS_PASSWORD=${MILVUS_PASSWORD:-}
-      - MILVUS_DB_NAME=${MILVUS_DB_NAME:-}
-      # 多向量库并行检索超时（秒，RETRIEVE_DRIVER 含多个驱动时生效）
-      - MULTI_STORE_RETRIEVE_TIMEOUT_SEC=${MULTI_STORE_RETRIEVE_TIMEOUT_SEC:-}
-      # ========== OpenSearch（RETRIEVE_DRIVER=opensearch）==========
-      - OPENSEARCH_ADDR=${OPENSEARCH_ADDR:-}
-      - OPENSEARCH_USERNAME=${OPENSEARCH_USERNAME:-}
-      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-}
-      - OPENSEARCH_INSECURE_SKIP_VERIFY=${OPENSEARCH_INSECURE_SKIP_VERIFY:-false}
-      - OPENSEARCH_INDEX=${OPENSEARCH_INDEX:-}
-      # ========== 腾讯云 VectorDB（RETRIEVE_DRIVER=tencent_vectordb）==========
-      - TENCENT_VECTORDB_ADDR=${TENCENT_VECTORDB_ADDR:-}
-      - TENCENT_VECTORDB_USERNAME=${TENCENT_VECTORDB_USERNAME:-}
-      - TENCENT_VECTORDB_API_KEY=${TENCENT_VECTORDB_API_KEY:-}
-      - TENCENT_VECTORDB_DATABASE=${TENCENT_VECTORDB_DATABASE:-}
-      - TENCENT_VECTORDB_COLLECTION=${TENCENT_VECTORDB_COLLECTION:-}
-      - TENCENT_VECTORDB_REPLICA_NUMBER=${TENCENT_VECTORDB_REPLICA_NUMBER:-}
       # Docreader 解析调优
       - DOCREADER_ADDR=${DOCREADER_ADDR:-docreader:50051}
       - DOCREADER_TRANSPORT=${DOCREADER_TRANSPORT:-grpc}
@@ -132,69 +96,18 @@ services:
       - GRPC_TLS_CA=${GRPC_TLS_CA:-}
       - GRPC_TLS_SERVER_NAME=${GRPC_TLS_SERVER_NAME:-}
       - GRPC_AUTH_TOKEN=${GRPC_AUTH_TOKEN:-}
-      - WEAVIATE_HOST=${WEAVIATE_HOST:-}
-      - WEAVIATE_GRPC_ADDRESS=${WEAVIATE_GRPC_ADDRESS:-}
-      - WEAVIATE_SCHEME=${WEAVIATE_SCHEME:-}
-      - WEAVIATE_AUTH_ENABLED=${WEAVIATE_AUTH_ENABLED:-}
-      - WEAVIATE_API_KEY=${WEAVIATE_API_KEY:-}
-      - DORIS_ADDR=${DORIS_ADDR:-}
-      - DORIS_HTTP_PORT=${DORIS_HTTP_PORT:-}
-      - DORIS_DATABASE=${DORIS_DATABASE:-}
-      - DORIS_USERNAME=${DORIS_USERNAME:-}
-      - DORIS_PASSWORD=${DORIS_PASSWORD:-}
-      - DORIS_TABLE_PREFIX=${DORIS_TABLE_PREFIX:-}
-      - DORIS_COMPAT_MODE=${DORIS_COMPAT_MODE:-}
       # ========== 文件存储 ==========
-      - STORAGE_TYPE=${STORAGE_TYPE:-local}
+      - STORAGE_TYPE=${STORAGE_TYPE:-minio}
       # 允许用户使用的存储类型白名单（逗号分隔，留空允许全部）
       - STORAGE_ALLOW_LIST=${STORAGE_ALLOW_LIST:-}
-      - LOCAL_STORAGE_BASE_DIR=${LOCAL_STORAGE_BASE_DIR:-/data/files}
-      # 本地存储路径前缀（legacy 回填用，一般留空）
-      - LOCAL_STORAGE_PATH_PREFIX=${LOCAL_STORAGE_PATH_PREFIX:-}
       - AUTO_RECOVER_DIRTY=${AUTO_RECOVER_DIRTY:-true}
       # ----- MinIO（STORAGE_TYPE=minio）-----
       - MINIO_ENDPOINT=${MINIO_ENDPOINT:-minio:9000}
       - MINIO_ACCESS_KEY_ID=${MINIO_ACCESS_KEY_ID:-minioadmin}
       - MINIO_SECRET_ACCESS_KEY=${MINIO_SECRET_ACCESS_KEY:-minioadmin}
-      - MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME:-}
+      - MINIO_BUCKET_NAME=${MINIO_BUCKET_NAME:-knowledge}
       - MINIO_PATH_PREFIX=${MINIO_PATH_PREFIX:-}
       - MINIO_USE_SSL=${MINIO_USE_SSL:-false}
-      # ----- 火山引擎 TOS（STORAGE_TYPE=tos）-----
-      - TOS_ENDPOINT=${TOS_ENDPOINT:-}
-      - TOS_REGION=${TOS_REGION:-}
-      - TOS_ACCESS_KEY=${TOS_ACCESS_KEY:-}
-      - TOS_SECRET_KEY=${TOS_SECRET_KEY:-}
-      - TOS_BUCKET_NAME=${TOS_BUCKET_NAME:-}
-      - TOS_PATH_PREFIX=${TOS_PATH_PREFIX:-}
-      - TOS_TEMP_BUCKET_NAME=${TOS_TEMP_BUCKET_NAME:-}
-      - TOS_TEMP_REGION=${TOS_TEMP_REGION:-}
-      # ----- AWS S3（STORAGE_TYPE=s3）-----
-      - S3_ENDPOINT=${S3_ENDPOINT:-}
-      - S3_REGION=${S3_REGION:-}
-      - S3_ACCESS_KEY=${S3_ACCESS_KEY:-}
-      - S3_SECRET_KEY=${S3_SECRET_KEY:-}
-      - S3_BUCKET_NAME=${S3_BUCKET_NAME:-}
-      - S3_PATH_PREFIX=${S3_PATH_PREFIX:-knowledge-base-core/}
-      - S3_USE_SSL=${S3_USE_SSL:-true}
-      - S3_FORCE_PATH_STYLE=${S3_FORCE_PATH_STYLE:-false}
-      # ----- 华为云 OBS（STORAGE_TYPE=obs）-----
-      - OBS_ENDPOINT=${OBS_ENDPOINT:-}
-      - OBS_REGION=${OBS_REGION:-}
-      - OBS_ACCESS_KEY=${OBS_ACCESS_KEY:-}
-      - OBS_SECRET_KEY=${OBS_SECRET_KEY:-}
-      - OBS_BUCKET_NAME=${OBS_BUCKET_NAME:-}
-      - OBS_PATH_PREFIX=${OBS_PATH_PREFIX:-knowledge-base-core/}
-      - OBS_USE_SSL=${OBS_USE_SSL:-true}
-      - OBS_PROXY_DOMAIN=${OBS_PROXY_DOMAIN:-}
-      # ----- 阿里云 OSS（STORAGE_TYPE=oss）-----
-      - OSS_ENDPOINT=${OSS_ENDPOINT:-}
-      - OSS_REGION=${OSS_REGION:-}
-      - OSS_ACCESS_KEY=${OSS_ACCESS_KEY:-}
-      - OSS_SECRET_KEY=${OSS_SECRET_KEY:-}
-      - OSS_BUCKET_NAME=${OSS_BUCKET_NAME:-}
-      - OSS_PATH_PREFIX=${OSS_PATH_PREFIX:-knowledge-base-core/}
-      - OSS_TEMP_BUCKET_NAME=${OSS_TEMP_BUCKET_NAME:-}
-      - OSS_TEMP_REGION=${OSS_TEMP_REGION:-}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       # Ollama 不可用时仅告警不阻断（true 时生效）
       - OLLAMA_OPTIONAL=${OLLAMA_OPTIONAL:-true}
@@ -238,7 +151,7 @@ services:
       # DB host would skip the 5432 port block.)
       # doris-be: Stream Load follows FE→BE redirects that must receive Basic
       # credentials on whitelisted BE hosts.
-      - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-qdrant,milvus,weaviate,doris-fe,doris-be,minio}
+      - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-qdrant,minio}
       # 仅允许白名单出站（默认关闭）。开启前请把所有需要访问的地址加入白名单，
       - SSRF_DNS_WHITELIST_ONLY=${SSRF_DNS_WHITELIST_ONLY:-}
       - CONCURRENCY_POOL_SIZE=${CONCURRENCY_POOL_SIZE:-5}
@@ -271,12 +184,15 @@ services:
       - KB_CORE_INITIALIZATION_ENABLED=${KB_CORE_INITIALIZATION_ENABLED:-true}
       - KB_CORE_CHUNK_PREVIEW_ENABLED=${KB_CORE_CHUNK_PREVIEW_ENABLED:-true}
       - KB_CORE_AGENT_TOOLS_ENABLED=${KB_CORE_AGENT_TOOLS_ENABLED:-true}
-      - KB_CORE_DATASOURCE_SCHEDULER_ENABLED=${KB_CORE_DATASOURCE_SCHEDULER_ENABLED:-true}
       - APK_MIRROR_ARG=${APK_MIRROR_ARG:-}
       # 已废弃：解析模式改在数据源编辑页按数据源配置（默认 blocks）。此变量仅在
       # 数据源未配置 parse_mode 时回退读取并打印弃用警告，后续版本将移除。
       - FEISHU_DOCX_PARSE_MODE=${FEISHU_DOCX_PARSE_MODE:-}
     depends_on:
+      minio:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
       redis:
         condition: service_healthy
       postgres:
@@ -491,8 +407,8 @@ services:
     image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     container_name: KB-Core-minio
     ports:
-      - "${MINIO_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     environment:
       - MINIO_ROOT_USER=${MINIO_ACCESS_KEY_ID:-minioadmin}
       - MINIO_ROOT_PASSWORD=${MINIO_SECRET_ACCESS_KEY:-minioadmin}
@@ -506,129 +422,18 @@ services:
       retries: 3
     networks:
       - kb-core-network
-    profiles:
-      - minio
 
   qdrant:
     image: qdrant/qdrant:v1.16.2
     container_name: KB-Core-qdrant
     ports:
-      - "${QDRANT_REST_PORT:-6333}:6333"
-      - "${QDRANT_PORT:-6334}:6334"
+      - "127.0.0.1:${QDRANT_REST_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_PORT:-6334}:6334"
     volumes:
       - qdrant_data:/qdrant/storage
     networks:
       - kb-core-network
     restart: unless-stopped
-    profiles:
-      - qdrant
-
-  milvus:
-    image: milvusdb/milvus:v2.6.11
-    container_name: KB-Core-milvus
-    security_opt:
-      - seccomp:unconfined
-    command: ["milvus", "run", "standalone"]
-    environment:
-      - ETCD_USE_EMBED=true
-      - ETCD_DATA_DIR=/var/lib/milvus/etcd
-      - COMMON_STORAGETYPE=local
-      - DEPLOY_MODE=STANDALONE
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
-      interval: 30s
-      start_period: 90s
-      timeout: 20s
-      retries: 3
-    ports:
-      - "19530:19530"
-      - "9091:9091"
-    volumes:
-      - milvus_data:/var/lib/milvus
-    networks:
-      - kb-core-network
-    restart: unless-stopped
-    profiles:
-      - milvus
-
-  weaviate:
-    image: semitechnologies/weaviate:1.28.4
-    container_name: KB-Core-weaviate
-    environment:
-      - PERSISTENCE_DATA_PATH=/var/lib/weaviate
-      - CLUSTER_HOSTNAME=node1
-      - DEFAULT_VECTORIZER_MODULE=none
-      - ENABLE_MODULES=none
-      - AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=true
-      - CLUSTER_GOSSIP_BIND_PORT=7000
-      - CLUSTER_DATA_BIND_PORT=7001
-      - RAFT_BOOTSTRAP_EXPECT=1
-    ports:
-      - "9035:8080"
-      - "50052:50051"
-    volumes:
-      - weaviate_data:/var/lib/weaviate
-    networks:
-      - kb-core-network
-    restart: unless-stopped
-    profiles:
-      - weaviate
-
-  # ---------------------------------------------------------------------------
-  # Apache Doris 4.1（FE + BE 单实例 standalone 部署，opt-in via `--profile doris`）
-  #
-  # 版本要求：必须 >= 3.0（HNSW ANN 索引、cosine_distance_approximate、
-  # Stream Load partial_columns）。本 compose 使用 4.1 官方稳定 tag。
-  #
-  # 端口说明：
-  #   - 9030 (FE MySQL)：Knowledge Base Core 主链路读写、SQL 查询都走此端口。
-  #   - 8030 (FE HTTP)：Stream Load partial update 入口。
-  #   - 8040 (BE)     ：BE 心跳与数据传输；FE 会把 stream load 重定向到 BE。
-  #
-  # 启用方式：
-  #   docker compose --profile doris up -d
-  #
-  # 数据持久化在 doris_fe_data / doris_be_data 卷中。
-  # ---------------------------------------------------------------------------
-  doris-fe:
-    image: apache/doris:fe-4.1.0
-    container_name: KB-Core-doris-fe
-    hostname: doris-fe
-    environment:
-      - FE_SERVERS=fe1:doris-fe:9010
-      - FE_ID=1
-    ports:
-      - "${DORIS_FE_HTTP_PORT:-8030}:8030"
-      - "${DORIS_FE_MYSQL_PORT:-9030}:9030"
-    volumes:
-      - doris_fe_meta:/opt/apache-doris/fe/doris-meta
-      - doris_fe_log:/opt/apache-doris/fe/log
-    networks:
-      - kb-core-network
-    restart: unless-stopped
-    profiles:
-      - doris
-
-  doris-be:
-    image: apache/doris:be-4.1.0
-    container_name: KB-Core-doris-be
-    hostname: doris-be
-    environment:
-      - FE_SERVERS=fe1:doris-fe:9010
-      - BE_ADDR=doris-be:9050
-    depends_on:
-      - doris-fe
-    ports:
-      - "${DORIS_BE_HTTP_PORT:-8040}:8040"
-    volumes:
-      - doris_be_storage:/opt/apache-doris/be/storage
-      - doris_be_log:/opt/apache-doris/be/log
-    networks:
-      - kb-core-network
-    restart: unless-stopped
-    profiles:
-      - doris
-
 networks:
   kb-core-network:
     driver: bridge
@@ -636,13 +441,6 @@ networks:
 volumes:
   postgres-data:
   redis-data:
-  data-files:
   docreader-tmp:
   minio_data:
   qdrant_data:
-  milvus_data:
-  weaviate_data:
-  doris_fe_meta:
-  doris_fe_log:
-  doris_be_storage:
-  doris_be_log:

@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -18,23 +16,6 @@ import (
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
-
-// localStorageBaseDir resolves LOCAL_STORAGE_BASE_DIR with the container
-// default.
-func localStorageBaseDir() string {
-	baseDir := strings.TrimSpace(os.Getenv("LOCAL_STORAGE_BASE_DIR"))
-	if baseDir == "" {
-		baseDir = "/data/files"
-	}
-	return baseDir
-}
-
-// localStorageAbsDir is localStorageBaseDir made absolute — the form the
-// storage resolvers expect.
-func localStorageAbsDir() string {
-	absDir, _ := filepath.Abs(localStorageBaseDir())
-	return absDir
-}
 
 // parseStorageTarget splits a stored file path into its optional storage
 // backend ID and provider scheme (e.g. "backend://3/local://7/x.png" ->
@@ -143,7 +124,6 @@ func serveAuthorizedFile(c *gin.Context, file access.FileAccess, tenants interfa
 		tenant,
 		backendID,
 		provider,
-		localStorageAbsDir(),
 		resolver,
 		global,
 	)

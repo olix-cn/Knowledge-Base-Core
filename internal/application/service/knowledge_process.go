@@ -600,8 +600,11 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	// Resolve the vector store before deleting anything: failing after the
 	// cleanup below would leave the document with neither old nor new chunks.
 	tenantInfo := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
-	retrieveEngine, err := retriever.CreateRetrieveEngineForKB(
-		ctx, s.retrieveEngine, s.ownership, tenantInfo.ID, kb.VectorStoreID)
+	var retrieveEngine *retriever.CompositeRetrieveEngine
+	var err error
+	if embeddingModel != nil || (hasPreviousIndexedContent(knowledge) && knowledge.EmbeddingModelID != "") {
+		retrieveEngine, err = retriever.CreateRetrieveEngineForKB(ctx, s.retrieveEngine, s.ownership, tenantInfo.ID, kb.VectorStoreID)
+	}
 	if err != nil && embeddingModel != nil {
 		// Indexing below dereferences the engine; a nil one would panic.
 		logger.Errorf(ctx, "processChunks resolve vector store for KB %s failed: %v", kb.ID, err)
@@ -837,7 +840,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	}
 
 	// Save chunks to database — ALWAYS, regardless of indexing strategy.
-	// Chunks are needed for wiki generation, graph extraction, and summary generation
+	// Chunks are needed for wiki and summary generation
 	// even when vector/keyword indexing is disabled.
 	s.beginStage(ctx, knowledge.ID, types.StageChunking, types.JSONMap{
 		"chunks_planned": len(insertChunks),
@@ -858,7 +861,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	})
 
 	// Create index information and perform vector indexing — only when vector/keyword is enabled.
-	// Chunks are ALWAYS saved to DB (above) because wiki and graph need them even without vector indexing.
+	// Chunks are ALWAYS saved to DB (above) because wiki needs them even without vector indexing.
 	var totalStorageSize int64
 	if kb.NeedsEmbeddingModel() && embeddingModel != nil {
 		embedInput := types.JSONMap{
@@ -2407,8 +2410,7 @@ func (s *knowledgeService) processQuestionGenerationForKnowledge(ctx context.Con
 
 // processQuestionGenerationForChunks generates questions for a batch (window)
 // of text chunks. This is the batched fan-out path (one asynq task per
-// questionGenChunkBatchSize chunks), aligned with the graph-extract
-// TypeChunkExtract pattern: independent retry, per-batch cancellation, and a
+// questionGenChunkBatchSize chunks) with independent retry, per-batch cancellation, and a
 // postprocess.question.batch[i] subspan. The payload carries only chunk ids
 // (never content); content is read fresh here, and all questions for the batch
 // are indexed in a single embedding BatchIndex call.
@@ -3277,7 +3279,7 @@ func (s *knowledgeService) ReparseKnowledge(
 	// Step 2: Update knowledge status and metadata.
 	// Keep EnableStatus, EmbeddingModelID, StorageSize, Description and
 	// ProcessedAt describing the live indexed content during an in-place
-	// reparse (#5002); otherwise Graph Search, Agent QA document listings and
+	// reparse (#5002); otherwise Agent QA document listings and
 	// vector-store cleanup lose sight of it before processChunks swaps it out.
 	if hasPreviousIndexedContent(existing) {
 		existing.ParseStatus = types.ParseStatusPending
@@ -3347,7 +3349,9 @@ func (s *knowledgeService) ReparseKnowledge(
 		recordReparseStarted()
 
 		// For data tables (csv, xlsx, xls), also enqueue summary task
-		enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, existing.ID, existing.FileName, existing.FileType, kb.SummaryModelID, kb.EmbeddingModelID)
+		if tableSummaryEnabled(kb, existing) {
+			enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, existing.ID, existing.FileName, existing.FileType, kb.SummaryModelID, kb.EmbeddingModelID)
+		}
 
 		return existing, nil
 	}
@@ -3398,8 +3402,9 @@ func (s *knowledgeService) ReparseKnowledge(
 		}
 		logger.Infof(ctx, "Enqueued file URL reparse task: id=%s queue=%s knowledge_id=%s", info.ID, info.Queue, existing.ID)
 		recordReparseStarted()
-
-		enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, existing.ID, existing.FileName, existing.FileType, kb.SummaryModelID, kb.EmbeddingModelID)
+		if tableSummaryEnabled(kb, existing) {
+			enqueueDataTableSummaryIfNeeded(ctx, s.task, tenantID, existing.ID, existing.FileName, existing.FileType, kb.SummaryModelID, kb.EmbeddingModelID)
+		}
 
 		return existing, nil
 	}
@@ -3522,7 +3527,7 @@ func (s *knowledgeService) CancelKnowledgeParse(
 		return nil, werrors.NewBadRequestError("知识正在删除中，无法取消解析")
 	case types.ParseStatusPending, types.ParseStatusProcessing, types.ParseStatusFinalizing:
 		// Cancellable. `finalizing` is the post-process fan-out window
-		// where graph-extract / summary / question subtasks are still
+		// where summary / question subtasks are still
 		// running; cancel here stops the LLM cost they would burn.
 	default:
 		// Unknown status — let it through but log. Should never happen
@@ -3569,7 +3574,7 @@ func (s *knowledgeService) CancelKnowledgeParse(
 	// Close the active attempt span tree so the UI stops showing "进行中"
 	// for the cancelled run. AbortAttempt cascade-cancels every still-
 	// running descendant (multimodal per-image, postprocess subtasks,
-	// graph chunks) BEFORE closing the root, otherwise the trace
+	// question batches) BEFORE closing the root, otherwise the trace
 	// viewer would leave those striped/running bars hanging forever
 	// because workers exit via their abort-guard without ever calling
 	// FailSpan on their own subspan. Best-effort: nil tracker / missing
@@ -3895,7 +3900,7 @@ func (s *knowledgeService) UpdateImageInfo(
 // knowledge base cannot be loaded. A missing KB is permanent: settle the row
 // as failed and acknowledge the task. Any other read error is transient:
 // return it so the queue retries, instead of turning a database blip into a
-// permanently failed document. The datasource sync path makes the same
+// permanently failed document. Internal imports make the same
 // distinction for its metadata reads.
 func (s *knowledgeService) settleKnowledgeBaseReadFailure(
 	ctx context.Context,
@@ -4015,7 +4020,7 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 	}
 	ctx = withAttempt(ctx, attempt)
 
-	// Cleanup old resources (indexes, chunks, graph) for update operations
+	// Cleanup old resources (indexes, chunks) for update operations
 	if payload.NeedCleanup {
 		if err := s.cleanupKnowledgeResources(ctx, knowledge); err != nil {
 			logger.ErrorWithFields(ctx, err, map[string]interface{}{

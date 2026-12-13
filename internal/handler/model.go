@@ -136,7 +136,7 @@ func (h *ModelHandler) CreateModel(c *gin.Context) {
 // stored source row.
 type CopyModelRequest struct {
 	// Display name of the new copy; the upstream model identifier stays unchanged.
-	DisplayName string `json:"display_name" binding:"required" extensions:"x-agent"`
+	DisplayName string `json:"display_name" binding:"required"`
 }
 
 // CopyModel godoc
@@ -152,8 +152,7 @@ type CopyModelRequest struct {
 // @Failure      404      {object}  errors.AppError         "模型不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent {"id":"model.copy","risk":"write","role":"admin","target":"model.get","label":"name"}
-// @x-agent-hint "Copies a workspace-owned model configuration under a required new display_name. Choose model_id from model.list; builtin models cannot be copied. The upstream model name, connection parameters and saved credentials are copied on the backend; never request or resend credentials. The copy is not the default and does not change agent or knowledge base bindings. Active local models are reused without downloading again; copying an unfinished or failed local model starts a background download, so read the returned model_id with model.get until its status is active or download_failed."
+
 // @Router       /models/{id}/copy [post]
 func (h *ModelHandler) CopyModel(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -215,7 +214,6 @@ func (h *ModelHandler) CopyModel(c *gin.Context) {
 // @Failure      404  {object}  errors.AppError         "模型不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"model.get","risk":"read"}
 // @Router       /models/{id} [get]
 func (h *ModelHandler) GetModel(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -260,8 +258,7 @@ func (h *ModelHandler) GetModel(c *gin.Context) {
 // @Failure      400  {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"model.list","risk":"read","max_items":200}
-// @x-agent-hint "Lists the workspace's models by name, type and provider. An agent's chat model must be of type KnowledgeQA. base_url is shown only to users who may manage integrations and is empty for builtin models; keys are never shown. The provider is an id for model.get_provider."
+
 // @Router       /models [get]
 func (h *ModelHandler) ListModels(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -880,9 +877,9 @@ func (h *ModelHandler) UpdateModel(c *gin.Context) {
 // PatchModelRequest is the body of PATCH /models/{id}.
 type PatchModelRequest struct {
 	// 新的显示名称，空字符串表示改回使用模型名
-	DisplayName *string `json:"display_name" extensions:"x-agent"`
+	DisplayName *string `json:"display_name"`
 	// 新的描述
-	Description *string `json:"description" extensions:"x-agent"`
+	Description *string `json:"description"`
 }
 
 // PatchModel godoc
@@ -899,8 +896,7 @@ type PatchModelRequest struct {
 // @Failure      404      {object}  errors.AppError         "模型不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"model.update","risk":"write","role":"admin","target":"model.get","label":"name"}
-// @x-agent-hint "Renames a model for display or changes its description; its endpoint, key and settings stay as they are. To change those, give the user open_page with model_id."
+
 // @Router       /models/{id} [patch]
 func (h *ModelHandler) PatchModel(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -962,8 +958,7 @@ func (h *ModelHandler) PatchModel(c *gin.Context) {
 // @Failure      404  {object}  errors.AppError         "模型不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"model.delete","risk":"destructive","role":"admin","target":"model.get","label":"name"}
-// @x-agent-hint "Deletes a model with its saved key. Refused while a knowledge base, agent or long-term memory still uses it; the error names them, so tell the user what to switch first. Cannot be undone."
+
 // @Router       /models/{id} [delete]
 func (h *ModelHandler) DeleteModel(c *gin.Context) {
 	ctx := c.Request.Context()

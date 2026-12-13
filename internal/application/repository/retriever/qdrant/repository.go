@@ -240,6 +240,37 @@ func (q *qdrantRepository) ensureCollection(ctx context.Context, dimension int) 
 	return nil
 }
 
+func (q *qdrantRepository) CheckConnectivity(ctx context.Context) error {
+	_, err := q.client.HealthCheck(ctx)
+	return err
+}
+
+func (q *qdrantRepository) CountDocument(ctx context.Context, kbID, knowledgeID string) (uint64, error) {
+	collections, err := q.client.ListCollections(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var total uint64
+	exact := true
+	for _, name := range collections {
+		if !q.matchesCollectionName(name) {
+			continue
+		}
+		count, err := q.client.Count(ctx, &qdrant.CountPoints{
+			CollectionName: name, Exact: &exact,
+			Filter: &qdrant.Filter{Must: []*qdrant.Condition{
+				qdrant.NewMatchKeywords(fieldKnowledgeBaseID, kbID),
+				qdrant.NewMatchKeywords(fieldKnowledgeID, knowledgeID),
+			}},
+		})
+		if err != nil {
+			return 0, err
+		}
+		total += count
+	}
+	return total, nil
+}
+
 func (q *qdrantRepository) EngineType() types.RetrieverEngineType {
 	return types.QdrantRetrieverEngineType
 }

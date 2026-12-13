@@ -38,7 +38,7 @@ func normalizeFileExtension(ext string) string {
 }
 
 // isSupportedImportExtension delegates to the shared set in internal/utils so
-// data source connectors filter on the same extensions as direct upload and
+// direct uploads accept the same extensions as
 // URL import. The "unknown" sentinel from getFileType is not in the set.
 func isSupportedImportExtension(ext string) bool {
 	return secutils.IsSupportedImportExtension(ext)
@@ -103,7 +103,7 @@ func readMultipartFileContent(file *multipart.FileHeader) ([]byte, error) {
 // ValidateJSONUploadContent rejects malformed .json uploads before they are
 // stored and queued. Shares the same validity gate as the simple JSON reader.
 // Call this from HTTP upload / replace handlers only — CreateKnowledgeFromFile
-// itself must not, so datasource sync and IM can still create a knowledge row
+// itself must not, so internal imports can still create a knowledge row
 // that fails in async parse (delete-then-create must not leave a gap).
 func ValidateJSONUploadContent(fileName string, file *multipart.FileHeader) error {
 	if normalizeFileExtension(getFileType(fileName)) != "json" {
@@ -208,26 +208,14 @@ func (s *knowledgeService) buildStorageConfig(ctx context.Context, kb *types.Kno
 		}
 	}
 	if provider == "" {
-		provider = "local"
+		provider = "minio"
 	}
 
-	// Backward compatibility: if legacy cos_config has full params for the chosen provider, use them.
-	// Note: legacy StorageConfig predates tos/s3/oss/ks3, so those providers always
-	// resolve via the tenant-merge path below. Listing them here keeps the fall-through
-	// intentional (instead of an unrecognised provider silently sliding past the switch).
-	// See issue #1117: provider enum was missing tos/s3/oss in this switch.
+	if provider != "minio" {
+		return nil
+	}
 	sc := &kb.StorageConfig
-	hasKBFull := false
-	switch provider {
-	case "cos":
-		hasKBFull = sc.SecretID != "" && sc.BucketName != ""
-	case "minio":
-		hasKBFull = sc.BucketName != ""
-	case "local", "tos", "s3", "oss", "ks3", "obs":
-		hasKBFull = false
-	}
-
-	if hasKBFull {
+	if sc.BucketName != "" && backendID == "" {
 		logger.Infof(ctx, "[storage] buildStorageConfig use legacy kb config: kb=%s provider=%s bucket=%s path_prefix=%s",
 			kb.ID, provider, sc.BucketName, sc.PathPrefix)
 		return &types.DocParserStorageConfig{
@@ -247,86 +235,17 @@ func (s *knowledgeService) buildStorageConfig(ctx context.Context, kb *types.Kno
 
 	if tenant != nil && tenant.StorageEngineConfig != nil {
 		sec := tenant.StorageEngineConfig
-		if sec.DefaultProvider != "" && provider == "" {
-			provider = strings.ToLower(strings.TrimSpace(sec.DefaultProvider))
-			out.Provider = strings.ToUpper(provider)
-		}
-		// Provider list must match types.StorageEngineConfig + ParseProviderScheme.
-		// Missing a case here causes DocParserStorageConfig to be returned with only
-		// Provider set — bucket/endpoint/credentials are silently dropped, and the
-		// docreader then fails or fetches from the wrong location. See issue #1117.
-		switch provider {
-		case "local":
-			if sec.Local != nil {
-				out.PathPrefix = sec.Local.PathPrefix
-			}
-		case "minio":
-			if sec.MinIO != nil {
-				out.BucketName = sec.MinIO.BucketName
-				out.PathPrefix = sec.MinIO.PathPrefix
-				if sec.MinIO.Mode == "remote" {
-					out.Endpoint = sec.MinIO.Endpoint
-					out.AccessKeyID = sec.MinIO.AccessKeyID
-					out.SecretAccessKey = sec.MinIO.SecretAccessKey
-				} else {
-					out.Endpoint = os.Getenv("MINIO_ENDPOINT")
-					out.AccessKeyID = os.Getenv("MINIO_ACCESS_KEY_ID")
-					out.SecretAccessKey = os.Getenv("MINIO_SECRET_ACCESS_KEY")
-				}
-			}
-		case "cos":
-			if sec.COS != nil {
-				out.Region = sec.COS.Region
-				out.BucketName = sec.COS.BucketName
-				out.AccessKeyID = sec.COS.SecretID
-				out.SecretAccessKey = sec.COS.SecretKey
-				out.AppID = sec.COS.AppID
-				out.PathPrefix = sec.COS.PathPrefix
-			}
-		case "tos":
-			if sec.TOS != nil {
-				out.Endpoint = sec.TOS.Endpoint
-				out.Region = sec.TOS.Region
-				out.AccessKeyID = sec.TOS.AccessKey
-				out.SecretAccessKey = sec.TOS.SecretKey
-				out.BucketName = sec.TOS.BucketName
-				out.PathPrefix = sec.TOS.PathPrefix
-			}
-		case "s3":
-			if sec.S3 != nil {
-				out.Endpoint = sec.S3.Endpoint
-				out.Region = sec.S3.Region
-				out.AccessKeyID = sec.S3.AccessKey
-				out.SecretAccessKey = sec.S3.SecretKey
-				out.BucketName = sec.S3.BucketName
-				out.PathPrefix = sec.S3.PathPrefix
-			}
-		case "oss":
-			if sec.OSS != nil {
-				out.Endpoint = sec.OSS.Endpoint
-				out.Region = sec.OSS.Region
-				out.AccessKeyID = sec.OSS.AccessKey
-				out.SecretAccessKey = sec.OSS.SecretKey
-				out.BucketName = sec.OSS.BucketName
-				out.PathPrefix = sec.OSS.PathPrefix
-			}
-		case "ks3":
-			if sec.KS3 != nil {
-				out.Endpoint = sec.KS3.Endpoint
-				out.Region = sec.KS3.Region
-				out.AccessKeyID = sec.KS3.AccessKey
-				out.SecretAccessKey = sec.KS3.SecretKey
-				out.BucketName = sec.KS3.BucketName
-				out.PathPrefix = sec.KS3.PathPrefix
-			}
-		case "obs":
-			if sec.OBS != nil {
-				out.Endpoint = sec.OBS.Endpoint
-				out.Region = sec.OBS.Region
-				out.AccessKeyID = sec.OBS.AccessKey
-				out.SecretAccessKey = sec.OBS.SecretKey
-				out.BucketName = sec.OBS.BucketName
-				out.PathPrefix = sec.OBS.PathPrefix
+		if sec.MinIO != nil {
+			out.BucketName = sec.MinIO.BucketName
+			out.PathPrefix = sec.MinIO.PathPrefix
+			if sec.MinIO.Mode == "remote" {
+				out.Endpoint = sec.MinIO.Endpoint
+				out.AccessKeyID = sec.MinIO.AccessKeyID
+				out.SecretAccessKey = sec.MinIO.SecretAccessKey
+			} else {
+				out.Endpoint = os.Getenv("MINIO_ENDPOINT")
+				out.AccessKeyID = os.Getenv("MINIO_ACCESS_KEY_ID")
+				out.SecretAccessKey = os.Getenv("MINIO_SECRET_ACCESS_KEY")
 			}
 		}
 	}
@@ -353,14 +272,15 @@ func (s *knowledgeService) resolveFileService(ctx context.Context, kb *types.Kno
 		backendID = strings.TrimSpace(*kb.StorageBackendID)
 	}
 	if s.storageResolver != nil && tenant != nil {
-		baseDir := strings.TrimSpace(os.Getenv("LOCAL_STORAGE_BASE_DIR"))
-		svc, resolvedProvider, err := s.storageResolver.ResolveFileService(ctx, tenant, backendID, provider, baseDir)
+
+		svc, resolvedProvider, err := s.storageResolver.ResolveFileService(ctx, tenant, backendID, provider)
 		if err == nil && svc != nil {
 			logger.Infof(ctx, "[storage] resolveFileService selected instance: kb=%s backend=%s provider=%s", kb.ID, backendID, resolvedProvider)
 			return svc
 		}
 		if err != nil {
 			logger.Errorf(ctx, "Failed to resolve storage backend for kb=%s: %v", kb.ID, err)
+			return filesvc.Unavailable{Err: err}
 		}
 	}
 	if provider == "" && tenant != nil && tenant.StorageEngineConfig != nil {
@@ -374,8 +294,8 @@ func (s *knowledgeService) resolveFileService(ctx context.Context, kb *types.Kno
 	}
 
 	sec := tenant.StorageEngineConfig
-	baseDir := strings.TrimSpace(os.Getenv("LOCAL_STORAGE_BASE_DIR"))
-	svc, resolvedProvider, err := filesvc.NewFileServiceFromStorageConfig(provider, sec, baseDir)
+
+	svc, resolvedProvider, err := filesvc.NewFileServiceFromStorageConfig(provider, sec)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to create %s file service from tenant config: %v, falling back to default", provider, err)
 		return s.fileSvc
@@ -397,11 +317,12 @@ func (s *knowledgeService) resolveFileServiceForPath(ctx context.Context, kb *ty
 		if err == nil && resource != nil {
 			ownerTenant, tenantErr := s.tenantRepo.GetTenantByID(ctx, resource.TenantID)
 			if tenantErr == nil && ownerTenant != nil {
-				baseDir := strings.TrimSpace(os.Getenv("LOCAL_STORAGE_BASE_DIR"))
-				if resolved, _, resolveErr := s.storageResolver.ResolveFileService(ctx, ownerTenant, resource.StorageBackendID, resource.Provider, baseDir); resolveErr == nil && resolved != nil {
+
+				if resolved, _, resolveErr := s.storageResolver.ResolveFileService(ctx, ownerTenant, resource.StorageBackendID, resource.Provider); resolveErr == nil && resolved != nil {
 					return resolved
 				} else if resolveErr != nil {
 					logger.Warnf(ctx, "[storage] failed to resolve resource owner backend: resource=%s tenant=%d err=%v", resource.Handle, resource.TenantID, resolveErr)
+					return filesvc.Unavailable{Err: resolveErr}
 				}
 			}
 		}
@@ -411,11 +332,12 @@ func (s *knowledgeService) resolveFileServiceForPath(ctx context.Context, kb *ty
 		tenant, _ := ctx.Value(types.TenantInfoContextKey).(*types.Tenant)
 		if tenant != nil {
 			provider := types.ParseProviderScheme(inner)
-			baseDir := strings.TrimSpace(os.Getenv("LOCAL_STORAGE_BASE_DIR"))
-			if resolved, _, err := s.storageResolver.ResolveFileService(ctx, tenant, backendID, provider, baseDir); err == nil {
+
+			if resolved, _, err := s.storageResolver.ResolveFileService(ctx, tenant, backendID, provider); err == nil {
 				return resolved
 			} else {
 				logger.Warnf(ctx, "[storage] failed to resolve backend from file path: backend=%s err=%v", backendID, err)
+				return filesvc.Unavailable{Err: err}
 			}
 		}
 	}

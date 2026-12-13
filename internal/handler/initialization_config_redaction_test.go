@@ -60,7 +60,7 @@ func TestBuildConfigResponse_AdminKeepsModelBaseURL(t *testing.T) {
 
 // A share receiver's admin is an admin of its own workspace, not of the KB's:
 // it sees whether credentials exist, never the owner's endpoints or buckets.
-func TestBuildConfigResponse_ShareReceiverAdminSeesPresenceOnly(t *testing.T) {
+func TestBuildConfigResponse_ShareReceiverAdminCannotSeeLegacyStorage(t *testing.T) {
 	h := &InitializationHandler{}
 	ctx := context.WithValue(context.Background(), types.TenantRoleContextKey, types.TenantRoleAdmin)
 	ctx = types.WithCaller(ctx, types.Caller{TenantID: 42, UserID: "u", Role: types.TenantRoleAdmin})
@@ -85,6 +85,5 @@ func TestBuildConfigResponse_ShareReceiverAdminSeesPresenceOnly(t *testing.T) {
 	for _, detail := range []string{"owner-private.example.com", "owner-bucket", "ap-owner", "owner-app"} {
 		assert.NotContains(t, string(body), detail)
 	}
-	cos := config["multimodal"].(map[string]interface{})["cos"].(map[string]interface{})
-	assert.Equal(t, map[string]bool{"secretId": true, "secretKey": true}, cos["credentials"])
+	assert.NotContains(t, config["multimodal"], "cos")
 }

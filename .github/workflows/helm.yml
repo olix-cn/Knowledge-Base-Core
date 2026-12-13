@@ -56,6 +56,7 @@ jobs:
               --show-only "$template" \
               --set secrets.dbPassword=test \
               --set secrets.redisPassword=test \
+              --set minio.rootPassword=fixture-password \
               "$@" \
               | awk '$1 == "image:" { print $2 }'
           }

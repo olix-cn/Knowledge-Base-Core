@@ -17,16 +17,17 @@ Knowledge Base Core 负责保存原件、解析文档、构建索引和返回可
 | **FAQ** | 维护问答条目、批量导入和搜索；可预检导入并下载失败条目报告。 |
 | **Wiki** | 维护 Wiki 页面及页面间的链接图。 |
 | **Token 用量** | 按知识库、UTC 日期、模型和调用类型统计已上报的 Token。 |
-| **数据源** | 配置连接器，手动或定时同步外部内容，查询同步结果。 |
+| **Wiki 关系图** | 按页面链接和共同来源生成节点、连线，支持总览、筛选和邻居展开。 |
 | **运维** | 管理租户、服务 Key、模型和存储，查询处理队列与审计日志。 |
 
 ```mermaid
 flowchart LR
     Client["业务后端 / Agent"] -->|"HTTP + X-API-Key"| Core["Core API + Worker"]
     Core -->|"解析"| Reader["Docreader"]
-    Core -->|"元数据和索引"| DB["ParadeDB / PostgreSQL"]
+    Core -->|"元数据、Wiki 页面与链接"| DB["PostgreSQL / SQLite"]
+    Core -->|"向量和关键词"| Index["Qdrant"]
     Core -->|"异步任务"| Redis["Redis"]
-    Core -->|"原件与附件"| Storage["本地卷或对象存储"]
+    Core -->|"原件与附件"| Storage["MinIO"]
     Core -->|"向量化、重排等"| Models["模型服务"]
 ```
 
@@ -55,7 +56,7 @@ docker compose up -d --no-build --wait
 curl -fsS http://127.0.0.1:8080/health
 ```
 
-默认启动 `app`、`docreader`、`postgres` 和 `redis`。仅 App 映射宿主机端口；解析器、数据库和队列留在 Compose 私网。`/health` 返回 `{"status":"ok"}` 表示 HTTP 进程存活，可以继续初始化。可在构建命令前加 `WITH_ANYDOC=0` 跳过可选的进程内 AnyDoc，继续使用 Docreader 解析器。
+默认启动 `app`、`docreader`、`postgres`、`redis`、`qdrant` 和 `minio`。首次部署请更换 `.env` 中的 MinIO 凭据。`/health` 表示进程存活，`/ready` 检查运行依赖。可用 `WITH_ANYDOC=0` 跳过可选的进程内 AnyDoc。
 
 ## 初始化
 
@@ -166,7 +167,7 @@ curl -fsS "$CORE_URL/api/v1/knowledge-search" \
 | FAQ 搜索与导入 | `POST /knowledge-bases/:id/faq/search` · `POST /knowledge-bases/:id/faq/entries` · `GET /faq/import/progress/:task_id` | 读取 `retrieve`；导入 `ingest`；对应库的读、写 Key 均可查导入进度及失败报告。 |
 | Wiki 查询 | `GET /knowledgebase/:id/wiki/pages` · `GET /knowledgebase/:id/wiki/graph` | `retrieve` |
 | 知识库 Token 用量 | `GET /knowledge-bases/:id/token-usage` | `manage_kbs` |
-| 模型与数据源配置 | `POST /models` · `GET /datasource/types` · `POST /datasource/:id/sync` | `manage_models` 或 `manage_datasources` |
+| 模型配置 | `POST /models` | `manage_models` |
 | 知识库活动 | `GET /knowledge-bases/:id/activity` | `manage_kbs` |
 | 平台队列和文档任务 | `GET /system/admin/runtime/queues` · `GET /system/admin/runtime/documents` | 平台 `system_runtime_read` |
 
@@ -183,19 +184,61 @@ curl -fsS "$CORE_URL/api/v1/knowledge-bases/$KB_ID/token-usage?from=2026-12-01&t
 
 从安装用量表且启用新版 API 和 Worker 后开始记录，不回填历史数据。按模型响应统计，重试收到的新响应独立计数。仅有总数时不推算输入输出；没有可用计数的响应计入 `unreported_calls`。多库共用且不能唯一归属的调用不摊入单库。外部业务系统自行发起的模型调用不在统计范围。计量写入失败记录告警，不阻断业务；本接口供运行分析使用。
 
-升级时，原实体图谱搜索接口和 `query_knowledge_graph` 工具下线；Wiki 页面关系图仍可用。先核对旧部署的独立追踪与图数据库存储保留策略，再升级部署配置。
+### 普通检索与关系查询
+
+`POST /api/v1/knowledge-search`、`POST /api/v1/knowledge-bases/:id/hybrid-search` 和 `search_knowledge` 按配置通过 Qdrant 执行向量和关键词检索，可选重排。开启 Wiki 后，普通检索也不会自动沿页面链接扩展结果。
+
+原版 WeKnora 的知识问答流程在启用 Neo4j 和知识库实体抽取后，可以从问题中识别实体，并把关联分块与普通检索结果合并。独立 Core 的普通检索从未接入这个步骤。裁剪前，调用方可单独请求 `graph-search`，Agent 也可调用 `query_knowledge_graph`。本版已移除这两个入口和独立实体抽取任务，保留 Wiki 关系图。
+
+二期将单独评估工程关系检索。以“哪些设备使用了某型号轴承”为例，先用 Teamcenter 的 BOM、装配关系和零件属性核对使用位置，再与文档检索结果对照，评估正确命中、版本一致性、权限隔离和查询耗时。
+
+### Wiki 关系图接入
+
+YHSJ 后端使用有该库 `retrieve` 权限的服务 Key 调用 `GET /api/v1/knowledgebase/{kb_id}/wiki/graph`。`kb_id` 取授权后的 Core 库 ID。开启 `indexing_strategy.wiki_enabled` 后，图形页面可直接读取已有 Wiki 内容。没有页面的库会返回空图。设置 `wiki_config.auto_generate=false` 可关闭自动生成，保留手工建页和图形浏览。
+
+| 页面操作 | 请求（相对于 `/api/v1/knowledgebase/{kb_id}/wiki`） |
+|---|---|
+| 首次打开 | `GET /graph?mode=overview&limit=500` |
+| 展开节点 | `GET /graph?mode=ego&center=concept%2Fquartz&depth=2` |
+| 按类型筛选 | `GET /graph?types=entity,concept,summary` |
+| 搜索页面 | `GET /search?q=Quartz&limit=10`，从 `pages` 中选择一个 `slug` 作为 `center` |
+| 点击查看详情 | `GET /pages/concept/quartz`，保留 `slug` 里的路径分隔符 |
+| 查看统计 | `GET /stats` |
+
+`overview` 默认展示连接数较高的页面。`ego` 必须提供中心页面 `center`，使用完整 `slug`，按查询参数编码。`depth` 默认 1，最大 3。`limit` 默认 500，最大 2000。`types` 用逗号分隔，可选 `entity`、`concept`、`summary`、`synthesis`、`comparison`、`index`。默认隐藏导航索引页。
+
+接口直接返回下列结构。节点以库内唯一的 `slug` 标识。手工页面中的 `[[entity/glass|Glass]]` 会建立链接。系统也会根据文档来源补充摘要页与相关页面之间的连线。`entity` 是 Wiki 页面类型，显示它无需独立的实体抽取服务。
+
+```json
+{
+  "nodes": [
+    {"slug":"concept/quartz","title":"Quartz","page_type":"concept","link_count":1},
+    {"slug":"entity/glass","title":"Glass","page_type":"entity","link_count":1}
+  ],
+  "edges": [{"source":"concept/quartz","target":"entity/glass"}],
+  "meta": {"mode":"overview","total":2,"returned":2,"truncated":false}
+}
+```
+
+前端展开时按 `slug` 合并节点，按有向的 `(source, target)` 合并连线。`link_count` 是完整图中的不同邻居数。`meta.truncated` 表示当前只返回部分节点。`overview` 的 `total` 按类型筛选后计数，`ego` 的 `total` 按全库计数，另返回 `center` 和 `depth`。
+
+### 增强配置
+
+上传时 `process_config` 可以传 `{"summary_enabled":false}`。摘要开关同时控制表格摘要，DuckDB 继续用于表格处理。问题生成、自动标签、画像、OCR、VLM、ASR 和 Wiki 按各自配置启用。Ollama 仅用于推理，模型需预先安装。
+
+处理进度统一使用 `GET /knowledge/:id/stages`，混合检索统一使用 `POST /knowledge-bases/:id/hybrid-search`。已移除数据源连接器、同步任务、实体抽取调试和 Ollama 管理接口。
 
 ### 替换操作与运维接口
 
-先应用迁移：PostgreSQL `000139`、`000140`；SQLite `000054`、`000055`。先升级消费任务的 Worker，再开放替换写入。旧版 Worker 不理解候选版本。下表中 `/api/v1` 已省略，探针除外。
+先将 PostgreSQL 更新到 `000140`，SQLite 更新到 `000055`。先升级消费任务的 Worker，再开放替换写入。旧版 Worker 不理解候选版本。下表中 `/api/v1` 已省略，探针除外。
 
 | 入口 | 权限与行为 |
 |---|---|
 | `PUT /knowledge/:id/source-file` | `ingest`，表单 `file`、`expected_file_hash`、`replacement_id`。成功响应保留 `data`，顶层增加 `operation_id`、`operation_status`。 |
 | `GET /operations/:id` | 同一租户、同一服务 Key、仍能访问该库的 `ingest` 调用方；`:id` 是操作编号，不是文档编号。 |
-| `GET /knowledge-bases/:id/consistency?after=...` | 归属租户 `manage_kbs`。只读，每页 25 份文档，将 `next_after` 传给下一页，空值表示结束。核对原件、分块、本地索引和租户计量。`unchecked` 表示无法核验，不是文件丢失。 |
+| `GET /knowledge-bases/:id/consistency?after=...` | 归属租户 `manage_kbs`。只读，每页 25 份文档，将 `next_after` 传给下一页，空值表示结束。核对原件、分块、Qdrant 点数和租户计量。`unchecked` 表示无法核验，不是文件丢失。 |
 | `GET /system/admin/runtime/metrics` | 平台运行时读取或管理权限。进程启动以来阶段调用数、失败数、累计和最大耗时（微秒），队列统计及待清理任务数。 |
-| `GET /ready` | 不带 API 前缀。数据库、文件存储、已配置的 Redis 和 DocReader 均就绪时 200，否则 503；结果缓存约 2 秒。`/health` 仅表示存活。 |
+| `GET /ready` | 不带 API 前缀。数据库、MinIO、Qdrant、已配置的 Redis 和 DocReader 均就绪时 200，否则 503；结果缓存约 2 秒。`/health` 仅表示存活。 |
 
 替换请求的标识应由调用方生成。相同 Key、文档、标识及相同的基准哈希、文件名和字节只对应一次操作。修改输入后沿用标识会返回 409。网络中断后可原样重发；修正内容或明确失败后重新提交应使用新标识。旧的业务专用标记只用于兼容历史重放。
 
@@ -217,16 +260,21 @@ curl -fsS "$CORE_URL/api/v1/operations/$op" -H "X-API-Key: $INGEST_KEY"
 | `KB_CORE_AGENT_TOOLS_ENABLED` | `true` | 注册工具和 Wiki 问题反馈入口。关闭时普通 `/knowledge-search` 仍可用。 |
 | `KB_CORE_INITIALIZATION_ENABLED` | `true` | 注册初始化接口；已有部署可在完成配置后关闭。 |
 | `KB_CORE_CHUNK_PREVIEW_ENABLED` | `true` | 注册分块预览调试入口。 |
-| `KB_CORE_DATASOURCE_SCHEDULER_ENABLED` | `true` | 启动数据源定时调度器。关闭后保留手工同步接口及已有任务。 |
+| `RETRIEVE_DRIVER` | `qdrant` | 唯一检索引擎。配置 `QDRANT_HOST`、`QDRANT_PORT`（默认 6334）和 `QDRANT_COLLECTION`。 |
+| `STORAGE_TYPE` | `minio` | 唯一对象存储。配置 `MINIO_ENDPOINT`、`MINIO_ACCESS_KEY_ID`、`MINIO_SECRET_ACCESS_KEY`、`MINIO_BUCKET_NAME` 和 `MINIO_USE_SSL`。 |
 
 开关修改后重启 API；关闭的路由返回 404。Wiki 使用库级 `indexing_strategy.wiki_enabled` 和自动生成配置；摘要与问题生成使用文档处理参数独立控制。图片、音频依照文件类型及 VLM、ASR 配置校验。无需额外配置图数据库或外部追踪服务。
 
 ## 部署与运维
 
-- **部署选项：** 本地和单机部署用 [Docker Compose](docker-compose.yml)；集群部署见 [Helm 安装指南](helm/README.md)。从同一版本构建 App 和 Docreader，部署时可通过 Compose override 或 Helm 固定镜像摘要。默认检索数据库使用 ParadeDB；自备 PostgreSQL 时确认所需的 `vector`、`pg_search` 扩展及迁移前提。
+- **部署选项** 使用 [Docker Compose](docker-compose.yml) 或 [Helm](helm/README.md)。PostgreSQL 或 SQLite 保存业务数据。Compose 继续使用原数据库镜像，便于沿用已有迁移链。
 - **访问边界：** API Key 由调用方服务端持有。浏览器客户端通过自己的后端转发；只支持 MCP 的客户端可由适配器调用 HTTP API。平台巡检单独签发 `--platform --capabilities system_runtime_read` 的 Key。
 - **健康与日志：** `/health` 只表示 App HTTP 进程存活，不检查 Docreader、模型或队列。可用平台接口查看任务积压与处理进度；默认访问日志可能包含检索内容片段，应按数据权限管理日志。
-- **备份与迁移：** 迁移前暂停写入、排空旧队列，并备份数据库、原件、外部索引和 `SYSTEM_AES_KEY`。复用外部向量库或对象存储时显式配置现有集合和存储前缀。历史 SQL 迁移和版本链保留，旧实例中未完成的队列任务需要在原实例处理。
+### 存储升级
+
+1. 在旧版本暂停写入并排空队列，包括数据源同步和实体抽取任务。备份关系库、原件、索引和 `SYSTEM_AES_KEY`。历史迁移和旧表保留。
+2. 在隔离环境迁移。已用 MinIO 和 Qdrant 的部署需核对桶、路径、实例绑定和集合前缀。其他存储先从旧服务导出原件、附件、标签和库配置，再在新库中配置 MinIO 与 Qdrant，重新导入并更新业务系统的库和文档映射。仅复制文件或改环境变量无法转换旧路径与索引。
+3. 先执行数据库迁移并升级 Worker，再恢复写入。旧向量索引需重建。切换前抽查原件下载、`/consistency`、检索命中和 Wiki 页面链接。保留旧卷和旧服务配置以便回退。
 
 ## 来源与许可
 

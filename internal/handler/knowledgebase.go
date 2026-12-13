@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"knowledge-base-core/internal/application/access"
 	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/application/service"
+	"knowledge-base-core/internal/application/service/retriever"
 	"knowledge-base-core/internal/config"
 	"knowledge-base-core/internal/errors"
 	apperrors "knowledge-base-core/internal/errors"
@@ -39,6 +39,8 @@ type KnowledgeBaseHandler struct {
 	agentShareService  interfaces.AgentShareService
 	asynqClient        interfaces.TaskEnqueuer
 	vectorStoreService interfaces.VectorStoreService // enriches KB responses with bound store display
+	engines            interfaces.RetrieveEngineRegistry
+	storeOwnership     retriever.TenantStoreOwnership
 	// fileService and storageResolver back the optional `resource_urls=public`
 	// mode on hybrid-search. Both may be nil in tests, in which case only the
 	// default handle mode is available.
@@ -76,8 +78,11 @@ func NewKnowledgeBaseHandler(
 func NewCoreKnowledgeBaseHandler(cfg *config.Config, bases interfaces.KnowledgeBaseService,
 	knowledge interfaces.KnowledgeService, queue interfaces.TaskEnqueuer, vectors interfaces.VectorStoreService,
 	files interfaces.FileService, storage interfaces.StorageBackendResolver, profile interfaces.KnowledgeBaseProfileService,
+	engines interfaces.RetrieveEngineRegistry, ownership retriever.TenantStoreOwnership,
 ) *KnowledgeBaseHandler {
-	return NewKnowledgeBaseHandler(cfg, bases, knowledge, nil, nil, queue, vectors, files, storage, profile)
+	h := NewKnowledgeBaseHandler(cfg, bases, knowledge, nil, nil, queue, vectors, files, storage, profile)
+	h.engines, h.storeOwnership = engines, ownership
+	return h
 }
 
 // resolveResourceRewriter builds the storage-reference rewriter for one response
@@ -326,7 +331,7 @@ type KnowledgeBaseView struct {
 	VectorStoreStatus     string `json:"vector_store_status,omitempty"`
 	// MyPermission is the caller's role on a knowledge base shared from
 	// another workspace; GET /knowledge-bases/{id} sets it.
-	MyPermission string `json:"my_permission,omitempty" enums:"admin,editor,viewer" extensions:"x-agent"`
+	MyPermission string `json:"my_permission,omitempty" enums:"admin,editor,viewer"`
 }
 
 // HybridSearchResponse is the hybrid-search body. meta is set only when the
@@ -339,9 +344,9 @@ type HybridSearchResponse struct {
 
 // DuplicateKnowledgeBaseData is the data object of POST /knowledge-bases/{id}/duplicate.
 type DuplicateKnowledgeBaseData struct {
-	SourceID      string            `json:"source_id" extensions:"x-agent=source_knowledge_base_id"`
-	TargetID      string            `json:"target_id" extensions:"x-agent=knowledge_base_id"`
-	Message       string            `json:"message" extensions:"x-agent"`
+	SourceID      string            `json:"source_id"`
+	TargetID      string            `json:"target_id"`
+	Message       string            `json:"message"`
 	KnowledgeBase KnowledgeBaseView `json:"knowledge_base"`
 }
 
@@ -367,10 +372,8 @@ type ImageAttrSchemaData struct {
 // @Failure      404            {object}  errors.AppError               "知识库不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.search","risk":"probe","method":"post","max_items":30}
-// @x-agent-hint "Runs the raw vector and keyword recall of one knowledge base, without rerank, and returns the chunks it finds in rank order, so you can see why something is or is not found. match_type 0 is a vector hit, 1 a keyword hit; score ranks the merged results and is not a similarity. Each threshold filters its own retriever before merging: leave them out to see every candidate, or set them to an agent's vector_threshold and keyword_threshold to see what passes. For answering a question, use search_knowledge instead."
+
 // @Router       /knowledge-bases/{id}/hybrid-search [post]
-// @Router       /knowledge-bases/{id}/hybrid-search [get]
 func (h *KnowledgeBaseHandler) HybridSearch(c *gin.Context) {
 	ctx := c.Request.Context()
 
@@ -471,8 +474,7 @@ func (h *KnowledgeBaseHandler) HybridSearch(c *gin.Context) {
 // @Failure      500      {object}  errors.AppError                                      "服务器错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.create","risk":"write","label_param":"name"}
-// @x-agent-hint "Creates a knowledge base owned by the user. Omit type for document. Omit indexing flags for vector and keyword search. Set embedding_model_id and summary_model_id from model.list. vector_store_id can be chosen only now. A field you leave out keeps its default."
+
 // @Router       /knowledge-bases [post]
 func (h *KnowledgeBaseHandler) CreateKnowledgeBase(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -502,17 +504,8 @@ func (h *KnowledgeBaseHandler) CreateKnowledgeBase(c *gin.Context) {
 		return
 	}
 	// A partial indexing_strategy must not turn the omitted pipelines off.
-	// Missing flags keep the defaults: vector and keyword on, wiki and graph off.
+	// Missing flags keep the defaults: vector and keyword on, wiki off.
 	fillOmittedIndexingFlags(body, &req)
-	if req.IndexingStrategy.GraphEnabled || (req.ExtractConfig != nil && req.ExtractConfig.Enabled) {
-		_ = c.Error(apperrors.NewBadRequestError("Entity graph indexing is no longer supported"))
-		return
-	}
-	if err := validateExtractConfig(req.ExtractConfig); err != nil {
-		logger.Error(ctx, "Invalid extract configuration", err)
-		c.Error(err)
-		return
-	}
 	types.NormalizeKnowledgeBasePromptInstructions(&req)
 	if err := validateKnowledgeBasePromptInstructions(&req); err != nil {
 		c.Error(err)
@@ -582,8 +575,7 @@ func (h *KnowledgeBaseHandler) validateAndGetKnowledgeBase(
 // @Failure      404  {object}  errors.AppError  "知识库不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.get","risk":"read"}
-// @x-agent-hint "Check which indexes are enabled (vector, keyword, Wiki, graph) and whether documents are processing."
+
 // @Router       /knowledge-bases/{id} [get]
 func (h *KnowledgeBaseHandler) GetKnowledgeBase(c *gin.Context) {
 	// Validate and get the knowledge base
@@ -617,8 +609,7 @@ func (h *KnowledgeBaseHandler) GetKnowledgeBase(c *gin.Context) {
 // @Failure      500       {object}  errors.AppError                                         "服务器错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.list","risk":"read","max_items":200}
-// @x-agent-hint "The workspace's own knowledge bases, up to 200. Ones shared from other workspaces are in knowledge_base.list_shared."
+
 // @Router       /knowledge-bases [get]
 func (h *KnowledgeBaseHandler) ListKnowledgeBases(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -826,25 +817,25 @@ func questionModelBindingChanged(kb *types.KnowledgeBase, next *types.QuestionGe
 // out stays as it is, including fields inside chunking, indexing and models.
 type PatchKnowledgeBaseRequest struct {
 	// New name. Omit to keep the current one.
-	Name *string `json:"name" extensions:"x-agent"`
+	Name *string `json:"name"`
 	// New description. Omit to keep it; an empty string clears it.
-	Description *string `json:"description" extensions:"x-agent"`
+	Description *string `json:"description"`
 	// Embedding model. Cannot change after the knowledge base has documents.
-	EmbeddingModelID *string `json:"embedding_model_id" extensions:"x-agent=embedding_model_id"`
+	EmbeddingModelID *string `json:"embedding_model_id"`
 	// Summary model. model.list returns the ids.
-	SummaryModelID *string `json:"summary_model_id" extensions:"x-agent=summary_model_id"`
+	SummaryModelID *string `json:"summary_model_id"`
 	// Storage instance to bind. Omit to keep the current one.
-	StorageBackendID *string `json:"storage_backend_id" extensions:"x-agent=storage_backend_id"`
+	StorageBackendID *string `json:"storage_backend_id"`
 	// File extensions whose parser routing should change, e.g. ["pdf", "docx"]. Other file types keep their rules.
-	ParserFileTypes []string `json:"parser_file_types,omitempty" extensions:"x-agent,x-agent-maximum=20"`
+	ParserFileTypes []string `json:"parser_file_types,omitempty"`
 	// Engine name from knowledge_base.list_parser_engines; empty removes explicit routing for parser_file_types.
-	ParserEngine *string `json:"parser_engine,omitempty" extensions:"x-agent"`
+	ParserEngine *string `json:"parser_engine,omitempty"`
 	// Treat the first XLSX row as headers. Requires parser_file_types including xlsx and an explicit parser_engine.
-	ParserXLSXFirstRowAsHeader *bool `json:"parser_xlsx_first_row_as_header,omitempty" extensions:"x-agent"`
+	ParserXLSXFirstRowAsHeader *bool `json:"parser_xlsx_first_row_as_header,omitempty"`
 	// Run image captions in the default image pipeline. Set image_pipeline=default to select that pipeline.
-	ImageCaptionEnabled *bool `json:"image_caption_enabled,omitempty" extensions:"x-agent"`
+	ImageCaptionEnabled *bool `json:"image_caption_enabled,omitempty"`
 	// Run OCR in the default image pipeline. At least one of captions or OCR must stay enabled.
-	ImageOCREnabled *bool `json:"image_ocr_enabled,omitempty" extensions:"x-agent"`
+	ImageOCREnabled *bool `json:"image_ocr_enabled,omitempty"`
 	// Chunking settings. Only the fields present are changed.
 	Chunking *types.ChunkingConfig `json:"chunking_config"`
 	// Indexing pipelines. A flag left out stays as it is.
@@ -863,8 +854,6 @@ type PatchKnowledgeBaseRequest struct {
 	VLM *types.VLMConfig `json:"vlm_config"`
 	// Speech transcription.
 	ASR *types.ASRConfig `json:"asr_config"`
-	// Graph extraction. Node types stay in the knowledge base editor.
-	Extract *types.ExtractConfig `json:"extract_config"`
 	// Generated questions for each chunk.
 	Questions *types.QuestionGenerationConfig `json:"question_generation_config"`
 }
@@ -1017,20 +1006,6 @@ func applyKnowledgeBasePatch(
 		cfg.ASRConfig = &asr
 	}
 
-	extract := types.ExtractConfig{}
-	if kb.ExtractConfig != nil {
-		extract = *kb.ExtractConfig
-	}
-	if err := merge("extract_config", &extract); err != nil {
-		return out, err
-	}
-	if _, ok := sections["extract_config"]; ok && string(sections["extract_config"]) != "null" {
-		if err := validateExtractConfig(&extract); err != nil {
-			return out, err
-		}
-		cfg.ExtractConfig = &extract
-	}
-
 	questions := types.QuestionGenerationConfig{}
 	if kb.QuestionGenerationConfig != nil {
 		questions = *kb.QuestionGenerationConfig
@@ -1093,9 +1068,6 @@ func fillOmittedIndexingFlags(raw []byte, kb *types.KnowledgeBase) {
 	if _, ok := present["wiki_enabled"]; !ok {
 		kb.IndexingStrategy.WikiEnabled = defaults.WikiEnabled
 	}
-	if _, ok := present["graph_enabled"]; !ok {
-		kb.IndexingStrategy.GraphEnabled = defaults.GraphEnabled
-	}
 }
 
 // PatchKnowledgeBase godoc
@@ -1112,8 +1084,7 @@ func fillOmittedIndexingFlags(raw []byte, kb *types.KnowledgeBase) {
 // @Failure      404      {object}  errors.AppError                                      "知识库不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.update","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Changes the settings you send; a field left out is kept, including one indexing flag or one chunking field. Model ids come from model.list. embedding_model_id cannot change after documents exist. vector_store_id cannot be changed. Parsing settings (strategy, enable_parent_child, parent_chunk_size, child_chunk_size, VLM/ASR and question_generation_enabled/question_count) affect future parses; existing documents need an explicit knowledge.reparse or knowledge.batch_reparse. Read current settings first. For parser routing send parser_file_types and parser_engine from knowledge_base.list_parser_engines; empty parser_engine restores defaults. Use image_pipeline=smartocr for adaptive OCR, or default plus image_caption_enabled/image_ocr_enabled for manual image processing. Graph node types stay in the knowledge base editor."
+
 // @Router       /knowledge-bases/{id} [patch]
 func (h *KnowledgeBaseHandler) PatchKnowledgeBase(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1203,8 +1174,7 @@ func (h *KnowledgeBaseHandler) PatchKnowledgeBase(c *gin.Context) {
 // @Failure      404  {object}  errors.AppError                                       "知识库不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.generate_profile","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Regenerates the AI summary of what the knowledge base covers, with one model call. A description the user wrote is kept."
+
 // @Router       /knowledge-bases/{id}/profile/generate [post]
 func (h *KnowledgeBaseHandler) GenerateKnowledgeBaseProfile(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1256,8 +1226,7 @@ const knowledgeBaseProfileRequestTimeout = 2 * time.Minute
 // @Failure      404  {object}  errors.AppError          "知识库不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.delete","risk":"destructive","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Deletes the knowledge base and every document in it. Cannot be undone. Only the owner can delete it."
+
 // @Router       /knowledge-bases/{id} [delete]
 func (h *KnowledgeBaseHandler) DeleteKnowledgeBase(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1298,16 +1267,16 @@ func (h *KnowledgeBaseHandler) DeleteKnowledgeBase(c *gin.Context) {
 type CopyKnowledgeBaseRequest struct {
 	TaskID string `json:"task_id"`
 	// Source knowledge base ID; the assistant always copies to a new knowledge base.
-	SourceID string `json:"source_id" binding:"required" extensions:"x-agent=knowledge_base_id"`
+	SourceID string `json:"source_id" binding:"required"`
 	TargetID string `json:"target_id"`
 }
 
 // CopyKnowledgeBaseResponse defines the response for copy knowledge base
 type CopyKnowledgeBaseResponse struct {
-	TaskID   string `json:"task_id" extensions:"x-agent"`
-	SourceID string `json:"source_id" extensions:"x-agent=source_knowledge_base_id"`
-	TargetID string `json:"target_id" extensions:"x-agent=knowledge_base_id"`
-	Message  string `json:"message" extensions:"x-agent"`
+	TaskID   string `json:"task_id"`
+	SourceID string `json:"source_id"`
+	TargetID string `json:"target_id"`
+	Message  string `json:"message"`
 }
 
 type DuplicateKnowledgeBaseResponse struct {
@@ -1330,8 +1299,7 @@ type DuplicateKnowledgeBaseResponse struct {
 // @Failure      403      {object}  errors.AppError                                              "无权限"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent {"id":"knowledge_base.copy","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Copy content into a NEW knowledge base in the same workspace. Starts a background job; follow knowledge_base.get_copy_progress until completed before claiming success. Existing destination replacement is not supported."
+
 // @Router       /knowledge-bases/copy [post]
 func (h *KnowledgeBaseHandler) CopyKnowledgeBase(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1485,8 +1453,7 @@ func (h *KnowledgeBaseHandler) CopyKnowledgeBase(c *gin.Context) {
 // @Failure      403      {object}  errors.AppError                                               "无权限"
 // @Failure      404      {object}  errors.AppError                                               "知识库不存在"
 // @Security     Bearer
-// @x-agent {"id":"knowledge_base.duplicate","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Create an empty knowledge base with the source settings only. Does NOT copy documents, FAQ, chunks, indexes, wiki, sharing or pins. To copy content use knowledge_base.copy instead. Rename the new knowledge_base_id with knowledge_base.update if needed."
+
 // @Router       /knowledge-bases/{id}/duplicate [post]
 func (h *KnowledgeBaseHandler) DuplicateKnowledgeBase(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1555,8 +1522,7 @@ func (h *KnowledgeBaseHandler) DuplicateKnowledgeBase(c *gin.Context) {
 // @Failure      404      {object}  errors.AppError                                  "任务不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent {"id":"knowledge_base.get_copy_progress","risk":"read"}
-// @x-agent-hint "Read a task_id from knowledge_base.copy; distinguish queued/running work from a completed or failed copy."
+
 // @Router       /knowledge-bases/copy/progress/{task_id} [get]
 func (h *KnowledgeBaseHandler) GetKBCloneProgress(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1585,72 +1551,6 @@ func (h *KnowledgeBaseHandler) GetKBCloneProgress(c *gin.Context) {
 	})
 }
 
-// validateExtractConfig validates the graph configuration parameters
-func validateExtractConfig(config *types.ExtractConfig) error {
-	if config == nil {
-		return nil
-	}
-	if !config.Enabled {
-		config.Enabled = false
-		return nil
-	}
-	// Validate text field
-	if config.Text == "" {
-		return apperrors.NewBadRequestError("text cannot be empty")
-	}
-
-	// Validate tags field
-	if len(config.Tags) == 0 {
-		return apperrors.NewBadRequestError("tags cannot be empty")
-	}
-	for i, tag := range config.Tags {
-		if tag == "" {
-			return apperrors.NewBadRequestError("tag cannot be empty at index " + strconv.Itoa(i))
-		}
-	}
-
-	// Validate nodes
-	if len(config.Nodes) == 0 {
-		return apperrors.NewBadRequestError("nodes cannot be empty")
-	}
-	nodeNames := make(map[string]bool)
-	for i, node := range config.Nodes {
-		if node.Name == "" {
-			return apperrors.NewBadRequestError("node name cannot be empty at index " + strconv.Itoa(i))
-		}
-		// Check for duplicate node names
-		if nodeNames[node.Name] {
-			return apperrors.NewBadRequestError("duplicate node name: " + node.Name)
-		}
-		nodeNames[node.Name] = true
-	}
-
-	if len(config.Relations) == 0 {
-		return apperrors.NewBadRequestError("relations cannot be empty")
-	}
-	// Validate relations
-	for i, relation := range config.Relations {
-		if relation.Node1 == "" {
-			return apperrors.NewBadRequestError("relation node1 cannot be empty at index " + strconv.Itoa(i))
-		}
-		if relation.Node2 == "" {
-			return apperrors.NewBadRequestError("relation node2 cannot be empty at index " + strconv.Itoa(i))
-		}
-		if relation.Type == "" {
-			return apperrors.NewBadRequestError("relation type cannot be empty at index " + strconv.Itoa(i))
-		}
-		// Check if referenced nodes exist
-		if !nodeNames[relation.Node1] {
-			return apperrors.NewBadRequestError("relation references non-existent node1: " + relation.Node1)
-		}
-		if !nodeNames[relation.Node2] {
-			return apperrors.NewBadRequestError("relation references non-existent node2: " + relation.Node2)
-		}
-	}
-
-	return nil
-}
-
 func validateKnowledgeBasePromptInstructions(kb *types.KnowledgeBase) error {
 	if err := types.ValidateKnowledgeBasePromptInstructions(kb); err != nil {
 		return apperrors.NewBadRequestError(err.Error())
@@ -1674,8 +1574,7 @@ func validateKnowledgeBasePromptInstructions(kb *types.KnowledgeBase) error {
 // @Failure      404  {object}  errors.AppError                                   "知识库不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge_base.list_move_targets","risk":"read"}
-// @x-agent-hint "Knowledge bases the documents of this one can be moved to: same type and embedding model."
+
 // @Router       /knowledge-bases/{id}/move-targets [get]
 func (h *KnowledgeBaseHandler) ListMoveTargets(c *gin.Context) {
 	ctx := c.Request.Context()

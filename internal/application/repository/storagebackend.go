@@ -32,7 +32,7 @@ func (r *storageBackendRepository) GetByID(ctx context.Context, tenantID uint64,
 
 func (r *storageBackendRepository) List(ctx context.Context, tenantID uint64) ([]*types.StorageBackend, error) {
 	var backends []*types.StorageBackend
-	err := r.db.WithContext(ctx).Where("tenant_id = ?", tenantID).Order("created_at DESC").Find(&backends).Error
+	err := r.db.WithContext(ctx).Where("tenant_id = ? AND provider = ?", tenantID, "minio").Order("created_at DESC").Find(&backends).Error
 	return backends, err
 }
 

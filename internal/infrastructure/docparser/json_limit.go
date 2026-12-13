@@ -47,8 +47,6 @@ var errResponseTooLarge = errors.New("response exceeds maximum size")
 // of buffering it. An oversized body is reported as an error rather than
 // truncated, because a truncated document would be parsed as if it were the
 // whole reply. A non-positive limit falls back to maxJSONResponseBytes.
-//
-// Mirrors the cap the datasource connectors apply to their API bodies.
 func readCapped(body io.Reader, limit int64) ([]byte, error) {
 	if limit <= 0 {
 		limit = maxJSONResponseBytes

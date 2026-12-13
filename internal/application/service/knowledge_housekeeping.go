@@ -208,7 +208,7 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 
 	// Queue gate: a row can have a stale span heartbeat yet still
 	// be perfectly healthy when its enrichment subtasks (summary /
-	// question / graph / wiki) are merely backlogged behind a busy queue
+	// question / wiki) are merely backlogged behind a busy queue
 	// — no worker has picked them up, so no span has been written since
 	// post-process fanned them out. Killing such a row is the false-
 	// positive users hit under heavy upload bursts. Drop any candidate

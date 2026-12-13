@@ -73,7 +73,7 @@ type indexRecorder struct {
 }
 
 func (r *indexRecorder) EngineType() types.RetrieverEngineType {
-	return types.PostgresRetrieverEngineType
+	return types.RetrieverEngineType("postgres")
 }
 
 func (r *indexRecorder) Support() []types.RetrieverType {
@@ -106,7 +106,7 @@ func imageVectorFixture(t *testing.T) (
 	recorder := &indexRecorder{}
 	engine, err := retriever.NewCompositeRetrieveEngine(parentChildRetrieveRegistry{engine: recorder},
 		[]types.RetrieverEngineParams{{
-			RetrieverEngineType: types.PostgresRetrieverEngineType, RetrieverType: types.VectorRetrieverType,
+			RetrieverEngineType: types.RetrieverEngineType("postgres"), RetrieverType: types.VectorRetrieverType,
 		}})
 	require.NoError(t, err)
 	return &ImageMultimodalService{chunkService: &vectorChunkService{repo: repo}}, repo, recorder, engine

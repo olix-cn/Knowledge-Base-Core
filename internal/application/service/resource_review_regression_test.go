@@ -27,7 +27,7 @@ func TestReparseRejectsMovingDocumentBeforeSideEffects(t *testing.T) {
 	require.Equal(t, 409, appErr.HTTPCode)
 	require.Zero(t, f.repo.writes)
 	require.Zero(t, f.chunkRepo.writes)
-	require.Zero(t, f.graph.calls)
+
 }
 
 func TestReparseRequiresExplicitWriteGrant(t *testing.T) {

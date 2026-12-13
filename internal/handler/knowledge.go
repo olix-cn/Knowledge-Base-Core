@@ -469,7 +469,7 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 	channel := c.PostForm("channel")
 
 	// Reject malformed .json at the HTTP boundary so users get 400 immediately.
-	// Kept out of CreateKnowledgeFromFile so datasource sync / IM keep creating
+	// Kept out of CreateKnowledgeFromFile so internal imports keep creating
 	// a knowledge row that fails in async parse instead of vanishing.
 	jsonCheckName := file.Filename
 	if customFileName != "" {
@@ -514,12 +514,12 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 // CreateKnowledgeFromURLRequest is the body of the URL import endpoint.
 type CreateKnowledgeFromURLRequest struct {
 	// Page or file URL to import.
-	URL              string `json:"url" binding:"required" extensions:"x-agent"`
+	URL              string `json:"url" binding:"required"`
 	FileName         string `json:"file_name"`
 	FileType         string `json:"file_type"`
 	EnableMultimodel *bool  `json:"enable_multimodel"`
 	// Title of the document; defaults to the fetched one.
-	Title         string                           `json:"title" extensions:"x-agent"`
+	Title         string                           `json:"title"`
 	TagIDs        []string                         `json:"tag_ids"`
 	Channel       string                           `json:"channel"`
 	ProcessConfig *types.KnowledgeProcessOverrides `json:"process_config"`
@@ -538,8 +538,7 @@ type CreateKnowledgeFromURLRequest struct {
 // @Failure      409      {object}  map[string]interface{}  "URL重复"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.create_from_url","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Imports a user-provided public web page or file URL as a source document; ingests asynchronously. Check knowledge.get_parse_progress."
+
 // @Router       /knowledge-bases/{id}/knowledge/url [post]
 func (h *KnowledgeHandler) CreateKnowledgeFromURL(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -628,8 +627,7 @@ func (h *KnowledgeHandler) CreateKnowledgeFromURL(c *gin.Context) {
 // @Failure      400      {object}  errors.AppError              "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.create_manual","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Creates a source document from complete Markdown. Set status publish to start asynchronous ingestion; omitted status defaults to draft without indexing. Use draft only when requested. Check knowledge.get_parse_progress."
+
 // @Router       /knowledge-bases/{id}/knowledge/manual [post]
 func (h *KnowledgeHandler) CreateManualKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -690,7 +688,6 @@ func (h *KnowledgeHandler) CreateManualKnowledge(c *gin.Context) {
 // @Failure      404  {object}  errors.AppError                             "知识不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.get","risk":"read"}
 // @Router       /knowledge/{id} [get]
 func (h *KnowledgeHandler) GetKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -738,9 +735,8 @@ func (h *KnowledgeHandler) GetKnowledge(c *gin.Context) {
 // @Failure      404       {object}  errors.AppError  "知识不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.get_parse_progress","risk":"read"}
-// @x-agent-hint "Use when a document is stuck or failed: tells a stalled parse from a running one, names the failed stage."
-// @Router       /knowledge/{id}/spans [get]
+
+// @Router       /knowledge/{id}/stages [get]
 // /knowledge/{id}/stages is registered as a pure alias of this handler
 // (issue #1909). It is deliberately NOT annotated as a second @Router:
 // swag would copy the x-agent block above onto the alias path, and the
@@ -844,31 +840,31 @@ func (h *KnowledgeHandler) GetKnowledgeSpans(c *gin.Context) {
 	})
 }
 
-// KnowledgeSpansData is the data object of GET /knowledge/{id}/spans.
+// KnowledgeSpansData is the data object of GET /knowledge/{id}/stages.
 type KnowledgeSpansData struct {
-	KnowledgeID string `json:"knowledge_id" extensions:"x-agent"`
+	KnowledgeID string `json:"knowledge_id"`
 	// Attempt is the attempt the trace describes; equals CurrentAttempt.
-	Attempt        int    `json:"attempt" extensions:"x-agent"`
-	LatestAttempt  int    `json:"latest_attempt" extensions:"x-agent"`
-	ParseStatus    string `json:"parse_status" extensions:"x-agent"`
+	Attempt        int    `json:"attempt"`
+	LatestAttempt  int    `json:"latest_attempt"`
+	ParseStatus    string `json:"parse_status"`
 	CurrentAttempt int    `json:"current_attempt"`
 	// CurrentStage is the stage running now, or the last one that ran.
-	CurrentStage string              `json:"current_stage" extensions:"x-agent"`
+	CurrentStage string              `json:"current_stage"`
 	Trace        *types.SpanTreeNode `json:"trace"`
 	// LastActivityAt is set while the parse is in flight.
-	LastActivityAt *time.Time `json:"last_activity_at,omitempty" extensions:"x-agent"`
+	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
 	// StallState is types.StallStateQueued or types.StallStateStalled when an
 	// in-flight parse has gone quiet.
-	StallState string              `json:"stall_state,omitempty" extensions:"x-agent"`
-	LastError  *KnowledgeSpanError `json:"last_error,omitempty" extensions:"x-agent"`
+	StallState string              `json:"stall_state,omitempty"`
+	LastError  *KnowledgeSpanError `json:"last_error,omitempty"`
 }
 
 // KnowledgeSpanError is the failure of a parse attempt. Name, ErrorCode and
 // ErrorMessage repeat Stage, Code and Message for older clients.
 type KnowledgeSpanError struct {
-	Stage        string     `json:"stage" extensions:"x-agent=failed_stage"`
-	Code         string     `json:"code" extensions:"x-agent=error_code"`
-	Message      string     `json:"message" extensions:"x-agent=error_message"`
+	Stage        string     `json:"stage"`
+	Code         string     `json:"code"`
+	Message      string     `json:"message"`
 	Name         string     `json:"name"`
 	ErrorCode    string     `json:"error_code"`
 	ErrorMessage string     `json:"error_message"`
@@ -1122,8 +1118,7 @@ func buildSpanTree(knowledgeID string, attempt int, rows []types.KnowledgeProces
 // @Failure      403        {object}  errors.AppError                               "无权访问知识库"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.list","risk":"read"}
-// @x-agent-hint "Use parse_status=failed to find documents that failed to parse; meta.total counts every match."
+
 // @Router       /knowledge-bases/{id}/knowledge [get]
 func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1601,8 +1596,7 @@ func (h *KnowledgeHandler) GetGalleryConfig(c *gin.Context) {
 // @Failure      400  {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.list_folders","risk":"read","root":"data.folders","max_items":200}
-// @x-agent-hint "Top-level document folders, up to 200. meta.root_document_count is documents with no folder and meta.total_document_count is every document. Sub-folders are not listed; filter knowledge.list by folder_path to look inside one."
+
 // @Router       /knowledge-bases/{id}/knowledge/folders [get]
 func (h *KnowledgeHandler) ListKnowledgeFolders(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1634,11 +1628,11 @@ func (h *KnowledgeHandler) ListKnowledgeFolders(c *gin.Context) {
 // MoveKnowledgeToFolderRequest is the body schema for POST /knowledge/folder.
 type MoveKnowledgeToFolderRequest struct {
 	// Knowledge base the documents belong to.
-	KBID string `json:"kb_id" binding:"required" extensions:"x-agent=knowledge_base_id"`
+	KBID string `json:"kb_id" binding:"required"`
 	// Documents to move.
-	IDs []string `json:"knowledge_ids" binding:"required" extensions:"x-agent"`
+	IDs []string `json:"knowledge_ids" binding:"required"`
 	// Target folder path; empty (allowed) means the knowledge base top level.
-	FolderPath string `json:"folder_path" extensions:"x-agent"`
+	FolderPath string `json:"folder_path"`
 }
 
 // MoveKnowledgeToFolder godoc
@@ -1653,8 +1647,7 @@ type MoveKnowledgeToFolderRequest struct {
 // @Failure      403      {object}  errors.AppError               "权限不足"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.move_to_folder","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Files documents of one knowledge base under a folder path such as docs/spec, created on demand; an empty path moves them back to the top level. Nothing is reparsed."
+
 // @Router       /knowledge/folder [post]
 func (h *KnowledgeHandler) MoveKnowledgeToFolder(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1714,9 +1707,9 @@ func (h *KnowledgeHandler) MoveKnowledgeToFolder(c *gin.Context) {
 // PUT /knowledge-bases/:id/knowledge/folders.
 type RenameKnowledgeFolderRequest struct {
 	// Current folder path.
-	From string `json:"from" binding:"required" extensions:"x-agent=from_path"`
+	From string `json:"from" binding:"required"`
 	// New folder path.
-	To string `json:"to"   binding:"required" extensions:"x-agent=to_path"`
+	To string `json:"to"   binding:"required"`
 }
 
 // RenameKnowledgeFolder godoc
@@ -1732,8 +1725,7 @@ type RenameKnowledgeFolderRequest struct {
 // @Failure      403      {object}  errors.AppError               "权限不足"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.rename_folder","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Moves a document folder and everything under it to a new path; an existing path is merged into."
+
 // @Router       /knowledge-bases/{id}/knowledge/folders [put]
 func (h *KnowledgeHandler) RenameKnowledgeFolder(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1857,8 +1849,7 @@ func (h *KnowledgeHandler) requireKnowledgeInKB(
 // @Failure      404  {object}  errors.AppError  "知识不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.delete","risk":"destructive","target":"knowledge.get","label":"title"}
-// @x-agent-hint "Removes the document with its chunks, embeddings and graph data. Cannot be undone."
+
 // @Router       /knowledge/{id} [delete]
 func (h *KnowledgeHandler) DeleteKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -1914,9 +1905,9 @@ func (h *KnowledgeHandler) DeleteKnowledge(c *gin.Context) {
 // BatchDeleteKnowledgeRequest is the body schema for POST /knowledge/batch-delete.
 type BatchDeleteKnowledgeRequest struct {
 	// Knowledge base the documents belong to.
-	KBID string `json:"kb_id" binding:"required" extensions:"x-agent=knowledge_base_id"`
+	KBID string `json:"kb_id" binding:"required"`
 	// Documents to delete.
-	IDs []string `json:"ids"  binding:"required" extensions:"x-agent=knowledge_ids,x-agent-maximum=20"`
+	IDs []string `json:"ids"  binding:"required"`
 }
 
 // BatchDeleteKnowledge godoc
@@ -1931,8 +1922,7 @@ type BatchDeleteKnowledgeRequest struct {
 // @Failure      403      {object}  errors.AppError              "权限不足"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.batch_delete","risk":"destructive","target":"knowledge_base.get","label":"name","items":{"param":"knowledge_ids","target":"knowledge.get","as":"knowledge_id","label":"title"}}
-// @x-agent-hint "Removes up to 20 documents of one knowledge base with their chunks, embeddings and graph data. Cannot be undone; the confirmation lists every document."
+
 // @Router       /knowledge/batch-delete [post]
 func (h *KnowledgeHandler) BatchDeleteKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -2279,7 +2269,7 @@ func isStallFailure(span *types.KnowledgeProcessingSpan) bool {
 
 // stageOfRunningSpan names the stage owning the newest running span, for the
 // window where no stage span is running but its work still is: post-process
-// closes its stage once summary / question / graph / wiki are fanned out.
+// closes its stage once summary / question / wiki are fanned out.
 func stageOfRunningSpan(rows []types.KnowledgeProcessingSpan) string {
 	bySpanID := make(map[string]*types.KnowledgeProcessingSpan, len(rows))
 	for i := range rows {
@@ -2370,9 +2360,9 @@ func latestActivity(times ...time.Time) time.Time {
 // Omitted fields are left unchanged; an explicit empty description clears the summary.
 type UpdateKnowledgeRequest struct {
 	// New title; omit to keep it.
-	Title *string `json:"title" extensions:"x-agent"`
+	Title *string `json:"title"`
 	// New summary; omit to keep it, empty clears it.
-	Description    *string         `json:"description" extensions:"x-agent"`
+	Description    *string         `json:"description"`
 	CustomMetadata json.RawMessage `json:"custom_metadata"`
 }
 
@@ -2388,8 +2378,7 @@ type UpdateKnowledgeRequest struct {
 // @Failure      400      {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.update","risk":"write","target":"knowledge.get","label":"title"}
-// @x-agent-hint "Sets a document's title or summary; a field left out is kept."
+
 // @Router       /knowledge/{id} [put]
 func (h *KnowledgeHandler) UpdateKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -2572,8 +2561,7 @@ func (h *KnowledgeHandler) RegenerateKnowledgeSummary(c *gin.Context) {
 // @Failure      400      {object}  errors.AppError              "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.update_manual","risk":"write","target":"knowledge.get","label":"title"}
-// @x-agent-hint "Replaces the whole Markdown of a document created as manual knowledge. Send the complete content, not a diff. status draft keeps it out of search; publish indexes it. Uploaded files cannot be edited this way."
+
 // @Router       /knowledge/manual/{id} [put]
 func (h *KnowledgeHandler) UpdateManualKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -2639,8 +2627,7 @@ type ReparseKnowledgeRequest struct {
 // @Failure      404  {object}  errors.AppError  "知识不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.reparse","risk":"write","target":"knowledge.get","label":"title"}
-// @x-agent-hint "Runs in the background; follow it with knowledge.get_parse_progress. Search results change meanwhile."
+
 // @Router       /knowledge/{id}/reparse [post]
 func (h *KnowledgeHandler) ReparseKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -2715,7 +2702,6 @@ func (h *KnowledgeHandler) ReparseKnowledge(c *gin.Context) {
 // @Failure      404  {object}  errors.AppError         "知识不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.cancel_parse","risk":"write","target":"knowledge.get","label":"title"}
 // @Router       /knowledge/{id}/cancel-parse [post]
 func (h *KnowledgeHandler) CancelKnowledgeParse(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -2762,11 +2748,11 @@ type KnowledgeTagBatchRequest struct {
 	// Map of knowledge id to the tag ids that replace its current tags.
 	Updates map[string][]string `json:"updates"`
 	// Knowledge base the documents belong to.
-	KBID string `json:"kb_id" extensions:"x-agent=knowledge_base_id,x-agent-required"`
+	KBID string `json:"kb_id"`
 	// Documents that receive the same tags. Mutually exclusive with updates.
-	KnowledgeIDs []string `json:"knowledge_ids" extensions:"x-agent,x-agent-required,x-agent-maximum=20"`
+	KnowledgeIDs []string `json:"knowledge_ids"`
 	// Tags to set on every listed document. An empty list clears them.
-	TagIDs []string `json:"tag_ids" extensions:"x-agent,x-agent-required,x-agent-maximum=50"`
+	TagIDs []string `json:"tag_ids"`
 }
 
 const (
@@ -2824,8 +2810,7 @@ func applyKnowledgeTagBatch(req *KnowledgeTagBatchRequest) error {
 // @Failure      400      {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.set_tags","risk":"write","target":"knowledge_base.get","label":"name","items":{"param":"knowledge_ids","target":"knowledge.get","as":"knowledge_id","label":"title"}}
-// @x-agent-hint "Sets the same tags on up to 20 documents in one knowledge base, replacing the tags they have now. To add or remove one tag, read each document's tags with knowledge.get or knowledge.list first and pass the full resulting list. tag_ids come from knowledge_base.list_tags; an empty tag_ids clears every tag. It does not delete documents."
+
 // @Router       /knowledge/tags [put]
 func (h *KnowledgeHandler) UpdateKnowledgeTagBatch(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -3056,21 +3041,21 @@ func (h *KnowledgeHandler) SearchKnowledge(c *gin.Context) {
 // MoveKnowledgeRequest defines the request for moving knowledge items
 type MoveKnowledgeRequest struct {
 	// Documents to move.
-	KnowledgeIDs []string `json:"knowledge_ids" binding:"required,min=1" extensions:"x-agent,x-agent-maximum=20"`
+	KnowledgeIDs []string `json:"knowledge_ids" binding:"required,min=1"`
 	// Knowledge base the documents are in now.
-	SourceKBID string `json:"source_kb_id"  binding:"required" extensions:"x-agent=source_knowledge_base_id"`
+	SourceKBID string `json:"source_kb_id"  binding:"required"`
 	// Knowledge base to move them to.
-	TargetKBID string `json:"target_kb_id"  binding:"required" extensions:"x-agent=knowledge_base_id"`
+	TargetKBID string `json:"target_kb_id"  binding:"required"`
 	// reuse_vectors keeps the embeddings; reparse processes the documents again.
-	Mode string `json:"mode"          binding:"required,oneof=reuse_vectors reparse" enums:"reuse_vectors,reparse" extensions:"x-agent"`
+	Mode string `json:"mode"          binding:"required,oneof=reuse_vectors reparse" enums:"reuse_vectors,reparse"`
 }
 
 // MoveKnowledgeResponse defines the response for move knowledge
 type MoveKnowledgeResponse struct {
-	TaskID         string `json:"task_id" extensions:"x-agent"`
+	TaskID         string `json:"task_id"`
 	SourceKBID     string `json:"source_kb_id"`
 	TargetKBID     string `json:"target_kb_id"`
-	KnowledgeCount int    `json:"knowledge_count" extensions:"x-agent"`
+	KnowledgeCount int    `json:"knowledge_count"`
 	Message        string `json:"message"`
 }
 
@@ -3087,8 +3072,7 @@ type MoveKnowledgeResponse struct {
 // @Failure      400      {object}  errors.AppError                "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.move","risk":"write","target":"knowledge_base.get","label":"name","items":{"param":"knowledge_ids","target":"knowledge.get","as":"knowledge_id","label":"title"}}
-// @x-agent-hint "Moves up to 20 documents to another knowledge base of the same workspace; knowledge_base_id is the destination, from knowledge_base.list_move_targets. Runs in the background; follow with knowledge.get_move_progress."
+
 // @Router       /knowledge/move [post]
 func (h *KnowledgeHandler) MoveKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -3287,7 +3271,6 @@ func (h *KnowledgeHandler) MoveKnowledge(c *gin.Context) {
 // @Failure      404      {object}  errors.AppError              "任务不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.get_move_progress","risk":"read"}
 // @Router       /knowledge/move/progress/{task_id} [get]
 func (h *KnowledgeHandler) GetKnowledgeMoveProgress(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -3355,9 +3338,9 @@ func parseFilterTime(raw string) (time.Time, error) {
 
 type batchReparseKnowledgeRequest struct {
 	// Knowledge base the documents belong to.
-	KBID string `json:"kb_id" binding:"required" extensions:"x-agent=knowledge_base_id"`
+	KBID string `json:"kb_id" binding:"required"`
 	// Documents to reparse.
-	IDs           []string                         `json:"ids" binding:"required" extensions:"x-agent=knowledge_ids"`
+	IDs           []string                         `json:"ids" binding:"required"`
 	ProcessConfig *types.KnowledgeProcessOverrides `json:"process_config,omitempty"`
 }
 
@@ -3373,8 +3356,7 @@ type batchReparseKnowledgeRequest struct {
 // @Failure      403      {object}  errors.AppError               "权限不足"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"knowledge.batch_reparse","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Reparses several documents of one knowledge base in the background; check them afterwards with knowledge.list parse_status. Search results change meanwhile."
+
 // @Router       /knowledge/batch-reparse [post]
 func (h *KnowledgeHandler) BatchReparseKnowledge(c *gin.Context) {
 	ctx := c.Request.Context()

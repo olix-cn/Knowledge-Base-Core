@@ -27,7 +27,7 @@ func TestBuildRetrievalParamsEmbedsWithAVectorKB(t *testing.T) {
 	models := &recordingEmbeddingModelService{}
 	s := &knowledgeBaseService{modelService: models}
 	engine := buildBoundComposite(t, &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 	})
 	wiki := &types.KnowledgeBase{ID: "kb-wiki", TenantID: 1}
@@ -51,7 +51,7 @@ func TestBuildRetrievalParamsEmbedsWithAVectorKB(t *testing.T) {
 func TestBuildRetrievalParamsExcludesGeneratedQuestionsOnlyForDocumentKBs(t *testing.T) {
 	s := &knowledgeBaseService{}
 	engine := buildBoundComposite(t, &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType, types.KeywordsRetrieverType},
 	})
 	docOff := &types.KnowledgeBase{

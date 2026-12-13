@@ -83,7 +83,7 @@ type parentChildRetrieveEngine struct {
 }
 
 func (e *parentChildRetrieveEngine) EngineType() types.RetrieverEngineType {
-	return types.PostgresRetrieverEngineType
+	return types.RetrieverEngineType("postgres")
 }
 
 func (e *parentChildRetrieveEngine) Support() []types.RetrieverType {
@@ -123,14 +123,6 @@ func (r parentChildRetrieveRegistry) GetRetrieveEngineService(
 	return r.engine, nil
 }
 
-type parentChildGraphRepo struct {
-	interfaces.RetrieveGraphRepository
-}
-
-func (parentChildGraphRepo) DelGraph(context.Context, []types.NameSpace) error {
-	return nil
-}
-
 type parentChildTenantRepo struct {
 	interfaces.TenantRepository
 }
@@ -159,7 +151,7 @@ func TestProcessChunksIndexesEveryTextChild(t *testing.T) {
 		RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{
 			{
 				RetrieverType:       types.VectorRetrieverType,
-				RetrieverEngineType: types.PostgresRetrieverEngineType,
+				RetrieverEngineType: types.RetrieverEngineType("postgres"),
 			},
 		}},
 	}
@@ -169,7 +161,6 @@ func TestProcessChunksIndexesEveryTextChild(t *testing.T) {
 		chunkRepo:      chunkService,
 		modelService:   parentChildModelService{embedder: parentChildEmbedder{}},
 		retrieveEngine: parentChildRetrieveRegistry{engine: retrieveEngine},
-		graphEngine:    parentChildGraphRepo{},
 		tenantRepo:     parentChildTenantRepo{},
 		task:           parentChildTaskEnqueuer{},
 	}

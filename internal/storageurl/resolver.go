@@ -2,7 +2,6 @@ package storageurl
 
 import (
 	"context"
-	"os"
 	"strings"
 
 	filesvc "knowledge-base-core/internal/application/service/file"
@@ -10,16 +9,6 @@ import (
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
-
-// LocalStorageBaseDir is the on-disk root used when a reference resolves to the
-// local provider.
-func LocalStorageBaseDir() string {
-	baseDir := strings.TrimSpace(os.Getenv("LOCAL_STORAGE_BASE_DIR"))
-	if baseDir == "" {
-		baseDir = "/data/files"
-	}
-	return baseDir
-}
 
 type fileServiceKey struct {
 	tenantID  uint64
@@ -171,7 +160,7 @@ func (r *FileServiceResolver) resolveStorage(
 		return svc
 	}
 	if r.storageResolver != nil && tenant != nil {
-		svc, _, err := r.storageResolver.ResolveFileService(r.ctx, tenant, backendID, provider, LocalStorageBaseDir())
+		svc, _, err := r.storageResolver.ResolveFileService(r.ctx, tenant, backendID, provider)
 		if err == nil && svc != nil {
 			r.cache[cacheKey] = svc
 			return svc
@@ -199,19 +188,14 @@ func BuildFileServiceForProvider(
 	provider string,
 	defaultSvc interfaces.FileService,
 ) interfaces.FileService {
-	baseDir := LocalStorageBaseDir()
 	var sec *types.StorageEngineConfig
 	if tenant != nil {
 		sec = tenant.StorageEngineConfig
 	}
 
-	svc, _, err := filesvc.NewFileServiceFromStorageConfig(provider, sec, baseDir)
+	svc, _, err := filesvc.NewFileServiceFromStorageConfig(provider, sec)
 	if err == nil {
 		return svc
-	}
-	if provider == "local" {
-		externalURL := strings.TrimSpace(os.Getenv("APP_EXTERNAL_URL"))
-		return filesvc.NewLocalFileService(baseDir, externalURL)
 	}
 	if defaultSvc != nil {
 		return defaultSvc

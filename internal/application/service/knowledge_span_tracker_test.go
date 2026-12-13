@@ -368,7 +368,7 @@ func TestSpanTracker_FailSpan_CascadesDependentSubspans(t *testing.T) {
 }
 
 // TestPostprocessSubspan_AttachesUnderPostProcessStage covers the contract
-// that the async post-pipeline tasks (summary, question, graph) rely on:
+// that the async post-pipeline tasks (summary, question) rely on:
 // after the parsing pipeline closes the postprocess stage span, an
 // out-of-band worker can still LookupStage + BeginSubSpan to record its
 // real processing time as a child of postprocess. Without this guarantee
@@ -448,33 +448,6 @@ func TestPostprocessSubspan_MissingParentFallsThrough(t *testing.T) {
 	assert.Nil(t, parent, "missing postprocess stage row yields nil")
 }
 
-// TestChunkExtractPayload_AttemptRoundTrip verifies the new fields
-// added to ExtractChunkPayload survive JSON marshal/unmarshal so a
-// cross-process asynq worker can recover the parent attempt + chunk
-// ordinal on the receiving side. Skipping this would let a typo in
-// the JSON tag silently zero the attempt and disable span recording.
-func TestChunkExtractPayload_AttemptRoundTrip(t *testing.T) {
-	in := types.ExtractChunkPayload{
-		TenantID:    42,
-		ChunkID:     "chunk-x",
-		ModelID:     "m1",
-		KnowledgeID: "kid-7",
-		Attempt:     3,
-		ChunkIndex:  9,
-	}
-	bytes, err := json.Marshal(in)
-	require.NoError(t, err)
-
-	var out types.ExtractChunkPayload
-	require.NoError(t, json.Unmarshal(bytes, &out))
-
-	assert.Equal(t, in.KnowledgeID, out.KnowledgeID)
-	assert.Equal(t, in.Attempt, out.Attempt)
-	assert.Equal(t, in.ChunkIndex, out.ChunkIndex)
-}
-
-// TestSummaryQuestionPayload_AttemptRoundTrip mirrors the above for the
-// summary + question payloads to keep the contract documented.
 func TestSummaryQuestionPayload_AttemptRoundTrip(t *testing.T) {
 	sumIn := types.SummaryGenerationPayload{
 		TenantID:        42,

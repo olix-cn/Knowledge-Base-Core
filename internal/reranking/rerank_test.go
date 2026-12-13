@@ -196,13 +196,8 @@ func TestRerank_boostedFAQsKeepRelevanceOrder(t *testing.T) {
 	}
 }
 
-// Graph hits have no retrieval score; the model score stands in for it.
-func TestCompositeScore_graphHitUsesModelScoreAsBase(t *testing.T) {
+func TestCompositeScore_vectorHitUsesRetrievalScore(t *testing.T) {
 	t.Parallel()
-	graph := &types.SearchResult{MatchType: types.MatchTypeGraph}
-	if got := CompositeScore(graph, 0.8, 0); math.Abs(got-(0.9*0.8+0.1)) > 1e-9 {
-		t.Fatalf("graph composite = %v", got)
-	}
 	vector := &types.SearchResult{MatchType: types.MatchTypeEmbedding}
 	if got := CompositeScore(vector, 0.8, 0); math.Abs(got-(0.6*0.8+0.1)) > 1e-9 {
 		t.Fatalf("vector composite = %v", got)

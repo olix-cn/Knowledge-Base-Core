@@ -292,18 +292,15 @@ func TestMergeFallbackRecordsTruncation(t *testing.T) {
 	}
 }
 
-// Graph hits survive the fallback cut, so a cut that only skipped graph hits
-// dropped nothing the prompt would miss and must not raise the subset caveat.
 func TestMergeFallbackWithoutLossRecordsNothing(t *testing.T) {
 	cm := &types.RetrievalPipeline{
 		PipelineRequest: types.PipelineRequest{RerankTopK: 1},
 		PipelineState: types.PipelineState{SearchResult: []*types.SearchResult{
 			{ID: "high", Score: 0.9},
-			{ID: "graph", Score: 0, MatchType: types.MatchTypeGraph},
 		}},
 	}
 	got := (&PluginMerge{}).selectInputResults(context.Background(), cm)
-	if len(got) != 2 || cm.Truncation != nil {
+	if len(got) != 1 || cm.Truncation != nil {
 		t.Fatalf("fallback input = %d, truncation = %+v", len(got), cm.Truncation)
 	}
 }

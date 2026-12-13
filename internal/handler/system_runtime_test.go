@@ -246,9 +246,9 @@ func TestGetRuntimeQueuesReportsIsolatedPoolCapacity(t *testing.T) {
 	}{
 		types.WorkerPoolCore:        {8, 1},
 		types.WorkerPoolPostProcess: {2, 1},
-		types.WorkerPoolEnrichment:  {12, 4},
-		types.WorkerPoolMaintenance: {4, 2},
-		types.WorkerPoolShared:      {6, 5},
+		types.WorkerPoolEnrichment:  {12, 3},
+		types.WorkerPoolMaintenance: {4, 1},
+		types.WorkerPoolShared:      {6, 4},
 		types.WorkerPoolWiki:        {8, 1},
 	}
 	if len(response.Pools) != len(want) {

@@ -10,14 +10,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
-	"github.com/ollama/ollama/api"
 	"knowledge-base-core/internal/application/repository"
-	chatpipeline "knowledge-base-core/internal/application/service/chat_pipeline"
 	"knowledge-base-core/internal/assets"
 	"knowledge-base-core/internal/config"
 	"knowledge-base-core/internal/errors"
@@ -33,23 +29,6 @@ import (
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	"knowledge-base-core/internal/utils"
-)
-
-// DownloadTask 下载任务信息
-type DownloadTask struct {
-	ID        string     `json:"id"`
-	ModelName string     `json:"modelName"`
-	Status    string     `json:"status"` // pending, downloading, completed, failed
-	Progress  float64    `json:"progress"`
-	Message   string     `json:"message"`
-	StartTime time.Time  `json:"startTime"`
-	EndTime   *time.Time `json:"endTime,omitempty"`
-}
-
-// 全局下载任务管理器
-var (
-	downloadTasks = make(map[string]*DownloadTask)
-	tasksMutex    sync.RWMutex
 )
 
 // InitializationHandler 初始化处理器
@@ -142,16 +121,6 @@ type KBModelConfigRequest struct {
 	StorageProvider  string `json:"storageProvider"`
 	StorageBackendID string `json:"storageBackendId"`
 
-	// 知识图谱配置
-	NodeExtract struct {
-		Enabled            *bool                  `json:"enabled"`
-		Text               *string                `json:"text"`
-		Tags               *[]string              `json:"tags"`
-		Nodes              *[]types.GraphNode     `json:"nodes"`
-		Relations          *[]types.GraphRelation `json:"relations"`
-		CustomInstructions *string                `json:"customInstructions"`
-	} `json:"nodeExtract"`
-
 	// 问题生成配置
 	QuestionGeneration struct {
 		ModelID            *string `json:"modelId,omitempty"`
@@ -194,15 +163,7 @@ type InitializationRequest struct {
 			InterfaceType string `json:"interfaceType"` // "ollama" or "openai"
 		} `json:"vlm,omitempty"`
 		StorageType string `json:"storageType"`
-		COS         *struct {
-			SecretID   string `json:"secretId"`
-			SecretKey  string `json:"secretKey"`
-			Region     string `json:"region"`
-			BucketName string `json:"bucketName"`
-			AppID      string `json:"appId"`
-			PathPrefix string `json:"pathPrefix"`
-		} `json:"cos,omitempty"`
-		Minio *struct {
+		Minio       *struct {
 			BucketName string `json:"bucketName"`
 			PathPrefix string `json:"pathPrefix"`
 		} `json:"minio,omitempty"`
@@ -213,21 +174,6 @@ type InitializationRequest struct {
 		ChunkOverlap int      `json:"chunkOverlap" binding:"min=0"`
 		Separators   []string `json:"separators" binding:"required,min=1"`
 	} `json:"documentSplitting" binding:"required"`
-
-	NodeExtract struct {
-		Enabled bool     `json:"enabled"`
-		Text    string   `json:"text"`
-		Tags    []string `json:"tags"`
-		Nodes   []struct {
-			Name       string   `json:"name"`
-			Attributes []string `json:"attributes"`
-		} `json:"nodes"`
-		Relations []struct {
-			Node1 string `json:"node1"`
-			Node2 string `json:"node2"`
-			Type  string `json:"type"`
-		} `json:"relations"`
-	} `json:"nodeExtract"`
 
 	QuestionGeneration struct {
 		Enabled       bool `json:"enabled"`
@@ -437,45 +383,6 @@ func (h *InitializationHandler) UpdateKBConfig(c *gin.Context) {
 		return
 	}
 
-	if req.NodeExtract.Enabled != nil ||
-		req.NodeExtract.Text != nil ||
-		req.NodeExtract.Tags != nil ||
-		req.NodeExtract.Nodes != nil ||
-		req.NodeExtract.Relations != nil ||
-		req.NodeExtract.CustomInstructions != nil {
-		if kb.ExtractConfig == nil {
-			kb.ExtractConfig = &types.ExtractConfig{}
-		}
-		if req.NodeExtract.Enabled != nil {
-			kb.ExtractConfig.Enabled = *req.NodeExtract.Enabled
-		}
-		if req.NodeExtract.Text != nil {
-			kb.ExtractConfig.Text = *req.NodeExtract.Text
-		}
-		if req.NodeExtract.Tags != nil {
-			kb.ExtractConfig.Tags = *req.NodeExtract.Tags
-		}
-		if req.NodeExtract.Nodes != nil {
-			kb.ExtractConfig.Nodes = make([]*types.GraphNode, len(*req.NodeExtract.Nodes))
-			for i := range *req.NodeExtract.Nodes {
-				kb.ExtractConfig.Nodes[i] = &(*req.NodeExtract.Nodes)[i]
-			}
-		}
-		if req.NodeExtract.Relations != nil {
-			kb.ExtractConfig.Relations = make([]*types.GraphRelation, len(*req.NodeExtract.Relations))
-			for i := range *req.NodeExtract.Relations {
-				kb.ExtractConfig.Relations[i] = &(*req.NodeExtract.Relations)[i]
-			}
-		}
-		if req.NodeExtract.CustomInstructions != nil {
-			kb.ExtractConfig.CustomInstructions = strings.TrimSpace(*req.NodeExtract.CustomInstructions)
-		}
-		if err := validateExtractConfig(kb.ExtractConfig); err != nil {
-			logger.Error(ctx, "Invalid extract configuration", err)
-			_ = c.Error(err)
-			return
-		}
-	}
 	if req.QuestionGeneration.Enabled != nil ||
 		req.QuestionGeneration.QuestionCount != nil ||
 		req.QuestionGeneration.CustomInstructions != nil ||
@@ -557,7 +464,7 @@ func kbStorageBindingChanged(kb *types.KnowledgeBase, backendID, provider string
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	currentProvider := kb.GetStorageProvider()
 	if currentProvider == "" {
-		currentProvider = "local"
+		currentProvider = "minio"
 	}
 	return provider != "" && provider != currentProvider
 }
@@ -568,7 +475,7 @@ func (h *InitializationHandler) applyKBStorageBinding(
 	ctx context.Context, kb *types.KnowledgeBase, kbID string, req *KBModelConfigRequest,
 ) error {
 	// Model-only clients omit storage fields. Keep the stored binding and
-	// provider projection instead of implicitly switching them to local.
+	// provider projection when no change was requested.
 	if strings.TrimSpace(req.StorageBackendID) == "" && strings.TrimSpace(req.StorageProvider) == "" {
 		return nil
 	}
@@ -598,20 +505,20 @@ func (h *InitializationHandler) applyKBStorageBinding(
 	// Legacy provider projection.
 	provider := strings.ToLower(strings.TrimSpace(req.StorageProvider))
 	if provider == "" {
-		provider = "local"
+		provider = "minio"
 	}
 	if !isStorageProviderAllowed(provider) {
 		return errors.NewBadRequestError("Storage provider is not allowed by STORAGE_ALLOW_LIST")
 	}
 	oldProvider := kb.GetStorageProvider()
 	if oldProvider == "" {
-		oldProvider = "local"
+		oldProvider = "minio"
 	}
 	if oldProvider != provider {
 		knowledgeList, err := h.knowledgeService.ListPagedKnowledgeByKnowledgeBaseID(ctx,
 			kbID, &types.Pagination{Page: 1, PageSize: 1}, types.KnowledgeListFilter{})
 		if err == nil && knowledgeList != nil && knowledgeList.Total > 0 {
-			logger.Warn(ctx, "Storage engine changed with existing files, old files may become inaccessible")
+			return errors.NewBadRequestError("Storage provider cannot change while files exist; migrate storage first")
 		}
 	}
 	kb.SetStorageProvider(provider)
@@ -771,7 +678,7 @@ func (h *InitializationHandler) validateInitializationConfigs(ctx context.Contex
 	if err := validateRerankConfig(ctx, req); err != nil {
 		return err
 	}
-	return validateNodeExtractConfig(ctx, req)
+	return nil
 }
 
 func (h *InitializationHandler) validateMultimodalConfig(ctx context.Context, req *InitializationRequest) error {
@@ -792,14 +699,10 @@ func (h *InitializationHandler) validateMultimodalConfig(ctx context.Context, re
 		return errors.NewBadRequestError("VLM配置不完整")
 	}
 
+	if storageType != "" && storageType != "minio" {
+		return errors.NewBadRequestError("only minio is supported")
+	}
 	switch storageType {
-	case "cos":
-		if req.Multimodal.COS == nil || req.Multimodal.COS.SecretID == "" || req.Multimodal.COS.SecretKey == "" ||
-			req.Multimodal.COS.Region == "" || req.Multimodal.COS.BucketName == "" ||
-			req.Multimodal.COS.AppID == "" {
-			logger.Error(ctx, "COS configuration incomplete")
-			return errors.NewBadRequestError("COS配置不完整")
-		}
 	case "minio":
 		if req.Multimodal.Minio == nil || req.Multimodal.Minio.BucketName == "" ||
 			os.Getenv("MINIO_ACCESS_KEY_ID") == "" || os.Getenv("MINIO_SECRET_ACCESS_KEY") == "" {
@@ -819,13 +722,6 @@ func validateRerankConfig(ctx context.Context, req *InitializationRequest) error
 		return errors.NewBadRequestError("Rerank配置不完整")
 	}
 	return nil
-}
-
-func validateNodeExtractConfig(ctx context.Context, req *InitializationRequest) error {
-	if !req.NodeExtract.Enabled {
-		return nil
-	}
-	return errors.NewBadRequestError("Entity graph extraction is no longer supported")
 }
 
 type modelDescriptor struct {
@@ -1034,20 +930,6 @@ func (h *InitializationHandler) applyKnowledgeBaseInitialization(
 			ModelID: vlmModelID,
 		}
 		switch req.Multimodal.StorageType {
-		case "cos":
-			if req.Multimodal.COS != nil {
-				kb.SetStorageProvider("cos")
-				// Legacy: also write to cos_config for backward compat with old code paths
-				kb.StorageConfig = types.StorageConfig{
-					Provider:   req.Multimodal.StorageType,
-					BucketName: req.Multimodal.COS.BucketName,
-					AppID:      req.Multimodal.COS.AppID,
-					PathPrefix: req.Multimodal.COS.PathPrefix,
-					SecretID:   req.Multimodal.COS.SecretID,
-					SecretKey:  req.Multimodal.COS.SecretKey,
-					Region:     req.Multimodal.COS.Region,
-				}
-			}
 		case "minio":
 			if req.Multimodal.Minio != nil {
 				kb.SetStorageProvider("minio")
@@ -1067,28 +949,6 @@ func (h *InitializationHandler) applyKnowledgeBaseInitialization(
 		kb.StorageConfig = types.StorageConfig{}
 	}
 
-	if req.NodeExtract.Enabled {
-		kb.ExtractConfig = &types.ExtractConfig{
-			Text:      req.NodeExtract.Text,
-			Tags:      req.NodeExtract.Tags,
-			Nodes:     make([]*types.GraphNode, 0),
-			Relations: make([]*types.GraphRelation, 0),
-		}
-		for _, rnode := range req.NodeExtract.Nodes {
-			node := &types.GraphNode{
-				Name:       rnode.Name,
-				Attributes: rnode.Attributes,
-			}
-			kb.ExtractConfig.Nodes = append(kb.ExtractConfig.Nodes, node)
-		}
-		for _, relation := range req.NodeExtract.Relations {
-			kb.ExtractConfig.Relations = append(kb.ExtractConfig.Relations, &types.GraphRelation{
-				Node1: relation.Node1,
-				Node2: relation.Node2,
-				Type:  relation.Type,
-			})
-		}
-	}
 }
 
 func extractModelIDs(processedModels []*types.Model) (embeddingModelID, llmModelID, vlmModelID string) {
@@ -1106,428 +966,6 @@ func extractModelIDs(processedModels []*types.Model) (embeddingModelID, llmModel
 		}
 	}
 	return
-}
-
-// CheckOllamaStatus godoc
-// @Summary      检查Ollama服务状态
-// @Description  检查Ollama服务是否可用
-// @Tags         初始化
-// @Accept       json
-// @Produce      json
-// @Success      200  {object}  map[string]interface{}  "Ollama状态"
-// @Router       /initialization/ollama/status [get]
-func (h *InitializationHandler) CheckOllamaStatus(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	logger.Info(ctx, "Checking Ollama service status")
-
-	// Determine Ollama base URL for display
-	baseURL := os.Getenv("OLLAMA_BASE_URL")
-	if baseURL == "" {
-		baseURL = "http://host.docker.internal:11434"
-	}
-
-	// 检查Ollama服务是否可用
-	err := h.ollamaService.StartService(ctx)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, nil)
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"data": gin.H{
-				"available": false,
-				"error":     err.Error(),
-				"baseUrl":   baseURL,
-			},
-		})
-		return
-	}
-
-	version, err := h.ollamaService.GetVersion(ctx)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, nil)
-		version = "unknown"
-	}
-
-	logger.Info(ctx, "Ollama service is available")
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data": gin.H{
-			"available": h.ollamaService.IsAvailable(),
-			"version":   version,
-			"baseUrl":   baseURL,
-		},
-	})
-}
-
-// CheckOllamaModels godoc
-// @Summary      检查Ollama模型状态
-// @Description  检查指定的Ollama模型是否已安装
-// @Tags         初始化
-// @Accept       json
-// @Produce      json
-// @Param        request  body      object{models=[]string}  true  "模型名称列表"
-// @Success      200      {object}  map[string]interface{}   "模型状态"
-// @Failure      400      {object}  errors.AppError          "请求参数错误"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /initialization/ollama/models/check [post]
-func (h *InitializationHandler) CheckOllamaModels(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	logger.Info(ctx, "Checking Ollama models status")
-
-	var req struct {
-		Models []string `json:"models" binding:"required"`
-	}
-
-	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.Error(ctx, "Failed to parse models check request", err)
-		c.Error(errors.NewBadRequestError(err.Error()))
-		return
-	}
-
-	// 检查Ollama服务是否可用
-	if !h.ollamaService.IsAvailable() {
-		err := h.ollamaService.StartService(ctx)
-		if err != nil {
-			logger.ErrorWithFields(ctx, err, nil)
-			c.Error(errors.NewInternalServerError("Ollama服务不可用: " + err.Error()))
-			return
-		}
-	}
-
-	modelStatus := make(map[string]bool)
-
-	// 检查每个模型是否存在
-	for _, modelName := range req.Models {
-		available, err := h.ollamaService.IsModelAvailable(ctx, modelName)
-		if err != nil {
-			logger.ErrorWithFields(ctx, err, map[string]interface{}{
-				"model_name": modelName,
-			})
-			modelStatus[modelName] = false
-		} else {
-			modelStatus[modelName] = available
-		}
-
-		logger.Infof(ctx, "Model %s availability: %v", utils.SanitizeForLog(modelName), modelStatus[modelName])
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data": gin.H{
-			"models": modelStatus,
-		},
-	})
-}
-
-// DownloadOllamaModel godoc
-// @Summary      下载Ollama模型
-// @Description  异步下载指定的Ollama模型
-// @Tags         初始化
-// @Accept       json
-// @Produce      json
-// @Param        request  body      object{modelName=string}  true  "模型名称"
-// @Success      200      {object}  map[string]interface{}    "下载任务信息"
-// @Failure      400      {object}  errors.AppError           "请求参数错误"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /initialization/ollama/models/download [post]
-func (h *InitializationHandler) DownloadOllamaModel(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	logger.Info(ctx, "Starting async Ollama model download")
-
-	var req struct {
-		ModelName string `json:"modelName" binding:"required"`
-	}
-
-	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.Error(ctx, "Failed to parse model download request", err)
-		c.Error(errors.NewBadRequestError(err.Error()))
-		return
-	}
-
-	// 检查Ollama服务是否可用
-	if !h.ollamaService.IsAvailable() {
-		err := h.ollamaService.StartService(ctx)
-		if err != nil {
-			logger.ErrorWithFields(ctx, err, nil)
-			c.Error(errors.NewInternalServerError("Ollama服务不可用: " + err.Error()))
-			return
-		}
-	}
-
-	// 检查模型是否已存在
-	available, err := h.ollamaService.IsModelAvailable(ctx, req.ModelName)
-	if err != nil {
-		c.Error(errors.NewInternalServerError("检查模型状态失败: " + err.Error()))
-		return
-	}
-
-	if available {
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "模型已存在",
-			"data": gin.H{
-				"modelName": req.ModelName,
-				"status":    "completed",
-				"progress":  100.0,
-			},
-		})
-		return
-	}
-
-	// 检查是否已有相同模型的下载任务
-	tasksMutex.RLock()
-	for _, task := range downloadTasks {
-		if task.ModelName == req.ModelName && (task.Status == "pending" || task.Status == "downloading") {
-			tasksMutex.RUnlock()
-			c.JSON(http.StatusOK, gin.H{
-				"success": true,
-				"message": "模型下载任务已存在",
-				"data": gin.H{
-					"taskId":    task.ID,
-					"modelName": task.ModelName,
-					"status":    task.Status,
-					"progress":  task.Progress,
-				},
-			})
-			return
-		}
-	}
-	tasksMutex.RUnlock()
-
-	// 创建下载任务
-	taskID := uuid.New().String()
-	task := &DownloadTask{
-		ID:        taskID,
-		ModelName: req.ModelName,
-		Status:    "pending",
-		Progress:  0.0,
-		Message:   "准备下载",
-		StartTime: time.Now(),
-	}
-
-	tasksMutex.Lock()
-	downloadTasks[taskID] = task
-	tasksMutex.Unlock()
-
-	// 启动异步下载
-	newCtx, cancel := context.WithTimeout(context.Background(), 12*time.Hour)
-	go func() {
-		defer cancel()
-		h.downloadModelAsync(newCtx, taskID, req.ModelName)
-	}()
-
-	logger.Infof(ctx, "Created download task for model, task ID: %s", taskID)
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "模型下载任务已创建",
-		"data": gin.H{
-			"taskId":    taskID,
-			"modelName": req.ModelName,
-			"status":    "pending",
-			"progress":  0.0,
-		},
-	})
-}
-
-// GetDownloadProgress godoc
-// @Summary      获取下载进度
-// @Description  获取Ollama模型下载任务的进度
-// @Tags         初始化
-// @Accept       json
-// @Produce      json
-// @Param        taskId  path      string  true  "任务ID"
-// @Success      200     {object}  handler.DataResponse{data=handler.DownloadTask}  "下载进度"
-// @Failure      404     {object}  errors.AppError         "任务不存在"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /initialization/ollama/download/progress/{taskId} [get]
-func (h *InitializationHandler) GetDownloadProgress(c *gin.Context) {
-	taskID := c.Param("taskId")
-
-	if taskID == "" {
-		c.Error(errors.NewBadRequestError("任务ID不能为空"))
-		return
-	}
-
-	tasksMutex.RLock()
-	task, exists := downloadTasks[taskID]
-	tasksMutex.RUnlock()
-
-	if !exists {
-		c.Error(errors.NewNotFoundError("下载任务不存在"))
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data":    task,
-	})
-}
-
-// ListDownloadTasks godoc
-// @Summary      列出下载任务
-// @Description  列出所有Ollama模型下载任务
-// @Tags         初始化
-// @Accept       json
-// @Produce      json
-// @Success      200  {object}  handler.DataResponse{data=[]handler.DownloadTask}  "任务列表"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /initialization/ollama/download/tasks [get]
-func (h *InitializationHandler) ListDownloadTasks(c *gin.Context) {
-	tasksMutex.RLock()
-	tasks := make([]*DownloadTask, 0, len(downloadTasks))
-	for _, task := range downloadTasks {
-		tasks = append(tasks, task)
-	}
-	tasksMutex.RUnlock()
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data":    tasks,
-	})
-}
-
-// ListOllamaModels godoc
-// @Summary      列出Ollama模型
-// @Description  列出已安装的Ollama模型
-// @Tags         初始化
-// @Accept       json
-// @Produce      json
-// @Success      200  {object}  map[string]interface{}  "模型列表"
-// @Failure      500  {object}  errors.AppError         "服务器错误"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /initialization/ollama/models [get]
-func (h *InitializationHandler) ListOllamaModels(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	logger.Info(ctx, "Listing installed Ollama models")
-
-	// 确保服务可用
-	if !h.ollamaService.IsAvailable() {
-		if err := h.ollamaService.StartService(ctx); err != nil {
-			logger.ErrorWithFields(ctx, err, nil)
-			c.Error(errors.NewInternalServerError("Ollama服务不可用: " + err.Error()))
-			return
-		}
-	}
-
-	// 使用 ListModelsDetailed 获取包含大小等详细信息的模型列表
-	models, err := h.ollamaService.ListModelsDetailed(ctx)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, nil)
-		c.Error(errors.NewInternalServerError("获取模型列表失败: " + err.Error()))
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data": gin.H{
-			"models": models,
-		},
-	})
-}
-
-// downloadModelAsync 异步下载模型
-func (h *InitializationHandler) downloadModelAsync(ctx context.Context,
-	taskID, modelName string,
-) {
-	logger.Infof(ctx, "Starting async download for model, task: %s", taskID)
-
-	// 更新任务状态为下载中
-	h.updateTaskStatus(taskID, "downloading", 0.0, "开始下载模型")
-
-	// 执行下载，带进度回调
-	err := h.pullModelWithProgress(ctx, modelName, func(progress float64, message string) {
-		h.updateTaskStatus(taskID, "downloading", progress, message)
-	})
-	if err != nil {
-		logger.Error(ctx, "Failed to download model", err)
-		h.updateTaskStatus(taskID, "failed", 0.0, fmt.Sprintf("下载失败: %v", err))
-		return
-	}
-
-	// 下载成功
-	logger.Infof(ctx, "Model downloaded successfully, task: %s", taskID)
-	h.updateTaskStatus(taskID, "completed", 100.0, "下载完成")
-}
-
-// pullModelWithProgress 下载模型并提供进度回调
-func (h *InitializationHandler) pullModelWithProgress(ctx context.Context,
-	modelName string,
-	progressCallback func(float64, string),
-) error {
-	// 检查服务是否可用
-	if err := h.ollamaService.StartService(ctx); err != nil {
-		logger.ErrorWithFields(ctx, err, nil)
-		return err
-	}
-
-	// 检查模型是否已存在
-	available, err := h.ollamaService.IsModelAvailable(ctx, modelName)
-	if err != nil {
-		logger.Error(ctx, "Failed to check model availability", err)
-		return err
-	}
-	if available {
-		progressCallback(100.0, "模型已存在")
-		return nil
-	}
-
-	// 创建下载请求
-	pullReq := &api.PullRequest{
-		Name: modelName,
-	}
-
-	// 使用Ollama客户端的Pull方法，带进度回调
-	err = h.ollamaService.GetClient().Pull(ctx, pullReq, func(progress api.ProgressResponse) error {
-		progressPercent := 0.0
-		message := "下载中"
-
-		if progress.Total > 0 && progress.Completed > 0 {
-			progressPercent = float64(progress.Completed) / float64(progress.Total) * 100
-			message = fmt.Sprintf("下载中: %.1f%% (%s)", progressPercent, progress.Status)
-		} else if progress.Status != "" {
-			message = progress.Status
-		}
-
-		// 调用进度回调
-		progressCallback(progressPercent, message)
-
-		logger.Infof(ctx,
-			"Download progress: %.2f%% - %s", progressPercent, message,
-		)
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("failed to pull model: %w", err)
-	}
-
-	return nil
-}
-
-// updateTaskStatus 更新任务状态
-func (h *InitializationHandler) updateTaskStatus(
-	taskID, status string, progress float64, message string,
-) {
-	tasksMutex.Lock()
-	defer tasksMutex.Unlock()
-
-	if task, exists := downloadTasks[taskID]; exists {
-		task.Status = status
-		task.Progress = progress
-		task.Message = message
-
-		if status == "completed" || status == "failed" {
-			now := time.Now()
-			task.EndTime = &now
-		}
-	}
 }
 
 // GetCurrentConfigByKB godoc
@@ -1751,17 +1189,6 @@ func (h *InitializationHandler) buildConfigResponse(ctx context.Context, models 
 			multimodal := config["multimodal"].(map[string]interface{})
 			multimodal["storageType"] = effectiveProvider
 			switch effectiveProvider {
-			case "cos":
-				multimodal["cos"] = map[string]interface{}{
-					"region":     kb.StorageConfig.Region,
-					"bucketName": kb.StorageConfig.BucketName,
-					"appId":      kb.StorageConfig.AppID,
-					"pathPrefix": kb.StorageConfig.PathPrefix,
-					"credentials": map[string]bool{
-						"secretId":  kb.StorageConfig.SecretID != "",
-						"secretKey": kb.StorageConfig.SecretKey != "",
-					},
-				}
 			case "minio":
 				multimodal["minio"] = map[string]interface{}{
 					"bucketName": kb.StorageConfig.BucketName,
@@ -1770,7 +1197,7 @@ func (h *InitializationHandler) buildConfigResponse(ctx context.Context, models 
 			}
 			if !ownWorkspace {
 				// Bucket locations are the owner's infrastructure too.
-				for _, provider := range []string{"cos", "minio"} {
+				for _, provider := range []string{"minio"} {
 					if detail, ok := multimodal[provider].(map[string]interface{}); ok {
 						for _, field := range []string{"region", "bucketName", "appId", "pathPrefix"} {
 							delete(detail, field)
@@ -1778,24 +1205,6 @@ func (h *InitializationHandler) buildConfigResponse(ctx context.Context, models 
 					}
 				}
 			}
-		}
-	}
-
-	if kb.ExtractConfig != nil {
-		nodeExtract := map[string]interface{}{
-			"enabled":   kb.ExtractConfig.Enabled,
-			"text":      kb.ExtractConfig.Text,
-			"tags":      kb.ExtractConfig.Tags,
-			"nodes":     kb.ExtractConfig.Nodes,
-			"relations": kb.ExtractConfig.Relations,
-		}
-		if kb.ExtractConfig.CustomInstructions != "" {
-			nodeExtract["customInstructions"] = kb.ExtractConfig.CustomInstructions
-		}
-		config["nodeExtract"] = nodeExtract
-	} else {
-		config["nodeExtract"] = map[string]interface{}{
-			"enabled": false,
 		}
 	}
 
@@ -2353,14 +1762,6 @@ type testMultimodalForm struct {
 
 	StorageType string `form:"storage_type"`
 
-	// COS 配置
-	COSSecretID   string `form:"cos_secret_id"`
-	COSSecretKey  string `form:"cos_secret_key"`
-	COSRegion     string `form:"cos_region"`
-	COSBucketName string `form:"cos_bucket_name"`
-	COSAppID      string `form:"cos_app_id"`
-	COSPathPrefix string `form:"cos_path_prefix"`
-
 	// MinIO 配置（当存储为 minio 时）
 	MinioBucketName string `form:"minio_bucket_name"`
 	MinioPathPrefix string `form:"minio_path_prefix"`
@@ -2382,7 +1783,7 @@ type testMultimodalForm struct {
 // @Param        vlm_base_url      formData  string  true   "VLM Base URL"
 // @Param        vlm_api_key       formData  string  false  "VLM API Key"
 // @Param        vlm_interface_type formData string  false  "VLM接口类型"
-// @Param        storage_type      formData  string  true   "存储类型(cos/minio)"
+// @Param        storage_type      formData  string  true   "存储类型(minio)"
 // @Success      200               {object}  map[string]interface{}  "测试结果"
 // @Failure      400               {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
@@ -2420,15 +1821,6 @@ func (h *InitializationHandler) TestMultimodalFunction(c *gin.Context) {
 	}
 
 	switch req.StorageType {
-	case "cos":
-		// 必填：SecretID/SecretKey/Region/BucketName/AppID；PathPrefix 可选
-		if req.COSSecretID == "" || req.COSSecretKey == "" ||
-			req.COSRegion == "" || req.COSBucketName == "" ||
-			req.COSAppID == "" {
-			logger.Error(ctx, "COS configuration is required")
-			c.Error(errors.NewBadRequestError("COS配置信息不能为空"))
-			return
-		}
 	case "minio":
 		if req.MinioBucketName == "" {
 			logger.Error(ctx, "MinIO configuration is required")
@@ -2590,108 +1982,5 @@ func (h *InitializationHandler) testMultimodalWithDocReader(
 		"caption":  "",
 		"ocr":      "",
 	}
-	return result, nil
-}
-
-// TextRelationExtractionRequest 文本关系提取请求结构
-type TextRelationExtractionRequest struct {
-	Text    string   `json:"text"     binding:"required"`
-	Tags    []string `json:"tags"     binding:"required"`
-	ModelID string   `json:"model_id" binding:"required"`
-}
-
-// TextRelationExtractionResponse 文本关系提取响应结构
-type TextRelationExtractionResponse struct {
-	Nodes     []*types.GraphNode     `json:"nodes"`
-	Relations []*types.GraphRelation `json:"relations"`
-}
-
-// ExtractTextRelations godoc
-// @Summary      提取文本关系
-// @Description  从文本中提取实体和关系
-// @Tags         初始化
-// @Accept       json
-// @Produce      json
-// @Param        request  body      TextRelationExtractionRequest  true  "提取请求"
-// @Success      200      {object}  handler.DataResponse{data=handler.TextRelationExtractionResponse}         "提取结果"
-// @Failure      400      {object}  errors.AppError                "请求参数错误"
-// @Security     Bearer
-// @Security     ApiKeyAuth
-// @Router       /initialization/extract/text-relation [post]
-func (h *InitializationHandler) ExtractTextRelations(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	var req TextRelationExtractionRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		logger.Error(ctx, "文本关系提取请求参数错误")
-		c.Error(errors.NewBadRequestError("文本关系提取请求参数错误"))
-		return
-	}
-
-	// 验证文本内容
-	if len(req.Text) == 0 {
-		c.Error(errors.NewBadRequestError("文本内容不能为空"))
-		return
-	}
-
-	if len(req.Text) > 5000 {
-		c.Error(errors.NewBadRequestError("文本内容长度不能超过5000字符"))
-		return
-	}
-
-	// 验证标签
-	if len(req.Tags) == 0 {
-		c.Error(errors.NewBadRequestError("至少需要选择一个关系标签"))
-		return
-	}
-
-	// 根据模型ID获取chat模型
-	chatModel, err := h.modelService.GetChatModel(ctx, req.ModelID)
-	if err != nil {
-		logger.Error(ctx, "获取模型失败", err)
-		c.Error(errors.NewBadRequestError("获取模型失败: " + err.Error()))
-		return
-	}
-
-	// 调用模型服务进行文本关系提取
-	result, err := h.extractRelationsFromText(ctx, req.Text, req.Tags, chatModel)
-	if err != nil {
-		logger.Error(ctx, "文本关系提取失败", err)
-		c.Error(errors.NewInternalServerError("文本关系提取失败: " + err.Error()))
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data":    result,
-	})
-}
-
-// extractRelationsFromText 从文本中提取关系
-func (h *InitializationHandler) extractRelationsFromText(
-	ctx context.Context,
-	text string,
-	tags []string,
-	chatModel chat.Chat,
-) (*TextRelationExtractionResponse, error) {
-	template := &types.PromptTemplateStructured{
-		Description: h.config.ExtractManager.ExtractGraph.Description,
-		Tags:        tags,
-		Examples:    h.config.ExtractManager.ExtractGraph.Examples,
-	}
-
-	extractor := chatpipeline.NewExtractor(chatModel, template)
-	graph, err := extractor.Extract(ctx, text)
-	if err != nil {
-		logger.Error(ctx, "文本关系提取失败", err)
-		return nil, err
-	}
-	extractor.RemoveUnknownRelation(ctx, graph)
-
-	result := &TextRelationExtractionResponse{
-		Nodes:     graph.Node,
-		Relations: graph.Relation,
-	}
-
 	return result, nil
 }

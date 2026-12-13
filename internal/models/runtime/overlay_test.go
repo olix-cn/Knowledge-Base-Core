@@ -126,7 +126,7 @@ func TestApplyOverlay_IconRejectsUncontainedPaths(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "secret.svg")
 	require.NoError(t, os.WriteFile(outside, []byte(testSVG), 0o600))
 
-	assert.ErrorContains(t, modelruntime.ApplyOverlay([]byte(overlayWithIcon(outside)), dir),
+	assert.ErrorContains(t, modelruntime.ApplyOverlay([]byte(overlayWithIcon(filepath.ToSlash(outside))), dir),
 		"absolute paths are not allowed")
 	assert.ErrorContains(t, modelruntime.ApplyOverlay([]byte(overlayWithIcon("/etc/passwd")), dir),
 		"absolute paths are not allowed")

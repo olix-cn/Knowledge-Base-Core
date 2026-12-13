@@ -8,13 +8,12 @@ import (
 )
 
 const (
-	ToolSearchKnowledge     = "search_knowledge"
-	ToolReadDocument        = "read_document"
-	ToolListDocuments       = "list_documents"
-	ToolQueryKnowledgeGraph = "query_knowledge_graph"
-	ToolWikiReadPage        = "wiki_read_page"
-	ToolWikiSearch          = "wiki_search"
-	ToolWikiFlagIssue       = "wiki_flag_issue"
+	ToolSearchKnowledge = "search_knowledge"
+	ToolReadDocument    = "read_document"
+	ToolListDocuments   = "list_documents"
+	ToolWikiReadPage    = "wiki_read_page"
+	ToolWikiSearch      = "wiki_search"
+	ToolWikiFlagIssue   = "wiki_flag_issue"
 )
 
 type Tool interface {

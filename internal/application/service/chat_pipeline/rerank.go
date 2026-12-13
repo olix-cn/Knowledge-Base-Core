@@ -169,7 +169,7 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 }
 
 // skipDisabledGeneratedQuestions applies the live question-generation switch
-// to passages that were added after hybrid search, such as graph hits.
+// to passages that were added after hybrid search.
 func (p *PluginRerank) skipDisabledGeneratedQuestions(ctx context.Context, results []*types.SearchResult) {
 	if p.kbService == nil || len(results) == 0 {
 		return

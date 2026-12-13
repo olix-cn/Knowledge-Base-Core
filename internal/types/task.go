@@ -33,9 +33,7 @@ const (
 	QueuePostProcess = "postprocess"
 	QueueSummary     = "summary"
 	QueueMultimodal  = "multimodal"
-	QueueGraph       = "graph"
 	QueueQuestion    = "question"
-	QueueSync        = "sync"
 	QueueMaintenance = "low"
 	QueueWiki        = "wiki"
 )
@@ -63,9 +61,7 @@ var queueDefinitions = []QueueDefinition{
 		TypeSummaryGeneration, TypeDataTableSummary, TypeKnowledgeAutoTag, TypeKnowledgeBaseProfile,
 	}},
 	{Name: QueueMultimodal, Pool: WorkerPoolEnrichment, Weight: 1, SharedWeight: 1, TaskTypes: []string{TypeImageMultimodal}},
-	{Name: QueueGraph, Pool: WorkerPoolEnrichment, Weight: 1, SharedWeight: 1, TaskTypes: []string{TypeChunkExtract}},
 	{Name: QueueQuestion, Pool: WorkerPoolEnrichment, Weight: 1, SharedWeight: 1, TaskTypes: []string{TypeQuestionGeneration}},
-	{Name: QueueSync, Pool: WorkerPoolMaintenance, Weight: 2, TaskTypes: []string{TypeDataSourceSync}},
 	{Name: QueueMaintenance, Pool: WorkerPoolMaintenance, Weight: 1, TaskTypes: []string{
 		TypeFAQImport, TypeKBClone, TypeIndexDelete, TypeKBDelete,
 		TypeKnowledgeListDelete, TypeKnowledgeListReparse, TypeKnowledgeListReembed, TypeKnowledgeMove,
@@ -181,27 +177,27 @@ func (c WorkerPoolConcurrency) UpstreamTotal() int {
 // pool) so the UI can group and explain the lanes without the frontend
 // hard-coding the topology.
 type QueueStat struct {
-	Name string `json:"name" extensions:"x-agent"`
+	Name string `json:"name"`
 	// Pool is the independent worker pool that drains this queue.
-	Pool string `json:"pool" extensions:"x-agent"`
+	Pool string `json:"pool"`
 	// Weight is the queue's scheduling weight inside its pool.
-	Weight int `json:"weight" extensions:"x-agent"`
+	Weight int `json:"weight"`
 	// Size is the total number of tasks in the queue (pending + active +
 	// scheduled + retry + aggregating + archived).
-	Size      int `json:"size" extensions:"x-agent"`
-	Pending   int `json:"pending" extensions:"x-agent"`
-	Active    int `json:"active" extensions:"x-agent"`
-	Scheduled int `json:"scheduled" extensions:"x-agent"`
-	Retry     int `json:"retry" extensions:"x-agent"`
-	Archived  int `json:"archived" extensions:"x-agent"`
-	Completed int `json:"completed" extensions:"x-agent"`
+	Size      int `json:"size"`
+	Pending   int `json:"pending"`
+	Active    int `json:"active"`
+	Scheduled int `json:"scheduled"`
+	Retry     int `json:"retry"`
+	Archived  int `json:"archived"`
+	Completed int `json:"completed"`
 	// Processed / Failed are today's counters (reset daily).
-	Processed int `json:"processed" extensions:"x-agent"`
-	Failed    int `json:"failed" extensions:"x-agent"`
+	Processed int `json:"processed"`
+	Failed    int `json:"failed"`
 	// Paused reports whether the queue is paused (tasks not consumed).
-	Paused bool `json:"paused" extensions:"x-agent"`
+	Paused bool `json:"paused"`
 	// LatencyMs is the age of the oldest pending task, in milliseconds.
-	LatencyMs int64 `json:"latency_ms" extensions:"x-agent"`
+	LatencyMs int64 `json:"latency_ms"`
 	// MemoryUsageBytes is the approximate Redis memory the queue occupies.
 	MemoryUsageBytes int64 `json:"memory_usage_bytes"`
 }
@@ -218,7 +214,6 @@ type WorkerServerStat struct {
 }
 
 const (
-	TypeChunkExtract         = "chunk:extract"
 	TypeDocumentProcess      = "document:process"       // 文档处理任务
 	TypeFAQImport            = "faq:import"             // FAQ导入任务（包含dry run模式）
 	TypeQuestionGeneration   = "question:generation"    // 问题生成任务
@@ -236,7 +231,6 @@ const (
 	TypeKnowledgeAutoTag     = "knowledge:auto_tag"     // 文档自动关联知识库已有标签
 	TypeKnowledgeBaseProfile = "kb:profile"             // 知识库描述（画像）生成任务
 	TypeManualProcess        = "manual:process"         // 手工知识更新任务（cleanup + 重新索引）
-	TypeDataSourceSync       = "datasource:sync"        // 数据源同步任务
 	TypeWikiIngest           = "wiki:ingest"            // Wiki 页面同步任务
 	TypeWikiFinalize         = "wiki:finalize"          // Wiki KB 级收尾任务（防抖：索引重建/死链清理/交叉链接）
 )
@@ -259,23 +253,6 @@ type MemoryExtractPayload struct {
 	// is what the settings UI promises.
 	ChatModelID string `json:"chat_model_id,omitempty"`
 	Language    string `json:"language,omitempty"`
-}
-
-// ExtractChunkPayload represents the extract chunk task payload
-type ExtractChunkPayload struct {
-	TenantID uint64 `json:"tenant_id"`
-	ChunkID  string `json:"chunk_id"`
-	ModelID  string `json:"model_id"`
-	// KnowledgeID + Attempt link the per-chunk extract back to the parent
-	// parse attempt's postprocess stage so the worker can record a
-	// postprocess.graph.chunk[i] subspan. 0 / "" means "skip span
-	// recording" for legacy in-flight tasks.
-	KnowledgeID string `json:"knowledge_id,omitempty"`
-	Attempt     int    `json:"attempt,omitempty"`
-	// ChunkIndex is the 0-based ordinal of this chunk inside the parent
-	// knowledge's text-chunk set, used as the subspan name suffix
-	// ("postprocess.graph.chunk[3]") so the timeline preserves order.
-	ChunkIndex int `json:"chunk_index,omitempty"`
 }
 
 // DocumentProcessPayload represents the document process task payload
@@ -351,7 +328,7 @@ type QuestionGenerationPayload struct {
 	// do a single embedding BatchIndex per batch. Empty means the legacy
 	// whole-knowledge mode (kept for in-flight tasks queued before fan-out
 	// shipped), where the handler iterates all text chunks itself.
-	// Following the ExtractChunkPayload precedent, we carry only chunk ids
+	// We carry only chunk ids
 	// (not their content) so the payload stays small and the worker reads
 	// fresh content at run time.
 	ChunkIDs []string `json:"chunk_ids,omitempty"`
@@ -420,7 +397,6 @@ type IndexDeletePayload struct {
 type KBDeletePayload struct {
 	TenantID         uint64                  `json:"tenant_id"`
 	KnowledgeBaseID  string                  `json:"knowledge_base_id"`
-	DataSourceIDs    []string                `json:"data_source_ids,omitempty"`
 	EffectiveEngines []RetrieverEngineParams `json:"effective_engines"`
 	// VectorStoreID is the bound store snapshot taken at enqueue time (before
 	// soft-delete) so the async worker can resolve the right store. nil means
@@ -484,15 +460,15 @@ type KnowledgeMoveProgress struct {
 	TaskID     string            `json:"task_id"`
 	SourceKBID string            `json:"source_kb_id"`
 	TargetKBID string            `json:"target_kb_id"`
-	Status     KBCloneTaskStatus `json:"status" extensions:"x-agent"`
-	Progress   int               `json:"progress" extensions:"x-agent"`  // 0-100
-	Total      int               `json:"total" extensions:"x-agent"`     // 总知识数
-	Processed  int               `json:"processed" extensions:"x-agent"` // 已处理数
-	Failed     int               `json:"failed" extensions:"x-agent"`    // 失败数
-	Message    string            `json:"message" extensions:"x-agent"`   // 状态消息
-	Error      string            `json:"error" extensions:"x-agent"`     // 错误信息
-	CreatedAt  int64             `json:"created_at"`                     // 任务创建时间
-	UpdatedAt  int64             `json:"updated_at"`                     // 最后更新时间
+	Status     KBCloneTaskStatus `json:"status"`
+	Progress   int               `json:"progress"`   // 0-100
+	Total      int               `json:"total"`      // 总知识数
+	Processed  int               `json:"processed"`  // 已处理数
+	Failed     int               `json:"failed"`     // 失败数
+	Message    string            `json:"message"`    // 状态消息
+	Error      string            `json:"error"`      // 错误信息
+	CreatedAt  int64             `json:"created_at"` // 任务创建时间
+	UpdatedAt  int64             `json:"updated_at"` // 最后更新时间
 }
 
 // ManualProcessPayload represents the manual knowledge processing task payload.
@@ -607,15 +583,15 @@ const (
 
 // KBCloneProgress represents the progress of a knowledge base clone task
 type KBCloneProgress struct {
-	TaskID    string            `json:"task_id" extensions:"x-agent"`
-	SourceID  string            `json:"source_id" extensions:"x-agent=source_knowledge_base_id"`
-	TargetID  string            `json:"target_id" extensions:"x-agent=knowledge_base_id"`
-	Status    KBCloneTaskStatus `json:"status" extensions:"x-agent"`
-	Progress  int               `json:"progress" extensions:"x-agent"`  // 0-100
-	Total     int               `json:"total" extensions:"x-agent"`     // 总知识数
-	Processed int               `json:"processed" extensions:"x-agent"` // 已处理数
-	Message   string            `json:"message" extensions:"x-agent"`   // 状态消息
-	Error     string            `json:"error" extensions:"x-agent"`     // 错误信息
-	CreatedAt int64             `json:"created_at"`                     // 任务创建时间
-	UpdatedAt int64             `json:"updated_at"`                     // 最后更新时间
+	TaskID    string            `json:"task_id"`
+	SourceID  string            `json:"source_id"`
+	TargetID  string            `json:"target_id"`
+	Status    KBCloneTaskStatus `json:"status"`
+	Progress  int               `json:"progress"`   // 0-100
+	Total     int               `json:"total"`      // 总知识数
+	Processed int               `json:"processed"`  // 已处理数
+	Message   string            `json:"message"`    // 状态消息
+	Error     string            `json:"error"`      // 错误信息
+	CreatedAt int64             `json:"created_at"` // 任务创建时间
+	UpdatedAt int64             `json:"updated_at"` // 最后更新时间
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"knowledge-base-core/internal/application/repository"
+	"knowledge-base-core/internal/application/service/retriever"
 	"knowledge-base-core/internal/types"
 )
 
@@ -33,6 +34,11 @@ func readiness(p RouterParams) gin.HandlerFunc {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), 1500*time.Millisecond)
 			defer cancel()
 			probes := map[string]func() bool{
+				"qdrant": func() bool {
+					engine, err := p.Engines.GetRetrieveEngineService(types.QdrantRetrieverEngineType)
+					probe := retriever.Diagnostics(engine)
+					return err == nil && probe != nil && probe.CheckConnectivity(ctx) == nil
+				},
 				"database": func() bool {
 					if p.Operations == nil || p.Operations.DB == nil {
 						return false

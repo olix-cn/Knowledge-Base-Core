@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"context"
-	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,26 +22,15 @@ func TestStorageBackendResolverScopesPathsAndTenant(t *testing.T) {
 	require.NoError(t, repo.Create(context.Background(), backend))
 
 	resolver := service.NewStorageBackendService(repo, db)
-	svc, provider, err := resolver.ResolveFileService(context.Background(), &types.Tenant{ID: 7}, backend.ID, "local", t.TempDir())
-	require.NoError(t, err)
-	assert.Equal(t, "local", provider)
-
-	path, err := svc.SaveBytes(context.Background(), []byte("scoped"), 7, "exports/a.txt", false)
-	require.NoError(t, err)
-	assert.Contains(t, path, "storage://"+backend.ID+"/local://")
-	reader, err := svc.GetFile(context.Background(), path)
-	require.NoError(t, err)
-	defer reader.Close()
-	data, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	assert.Equal(t, "scoped", string(data))
-
-	_, _, err = resolver.ResolveFileService(context.Background(), &types.Tenant{ID: 8}, backend.ID, "local", t.TempDir())
+	_, _, err = resolver.ResolveFileService(context.Background(), &types.Tenant{ID: 7}, backend.ID, "local")
+	require.Error(t, err, "retired providers must not silently use MinIO")
+	_, err = resolver.ResolveBackend(context.Background(), &types.Tenant{ID: 8}, backend.ID, "")
 	require.Error(t, err)
 }
 
 func TestResolveFileServiceUsesWorkspaceDefaultForStubTenant(t *testing.T) {
-	t.Setenv("STORAGE_TYPE", "local")
+	t.Setenv("STORAGE_TYPE", "minio")
+	t.Setenv("MINIO_BUCKET_NAME", "workspace")
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&types.Tenant{}, &types.StorageBackend{}))
@@ -55,18 +43,16 @@ func TestResolveFileServiceUsesWorkspaceDefaultForStubTenant(t *testing.T) {
 	require.NotNil(t, tenant.DefaultStorageBackendID)
 
 	resolver := service.NewStorageBackendService(storageRepo, db)
-	svc, provider, err := resolver.ResolveFileService(
-		context.Background(), &types.Tenant{ID: tenant.ID}, "", "", t.TempDir())
+	backend, err := resolver.ResolveBackend(context.Background(), &types.Tenant{ID: tenant.ID}, "", "")
 	require.NoError(t, err)
-	assert.Equal(t, "local", provider)
-
-	path, err := svc.SaveBytes(context.Background(), []byte("skill"), tenant.ID, "tenant-skills/sk.zip", false)
-	require.NoError(t, err)
-	assert.Contains(t, path, "storage://"+*tenant.DefaultStorageBackendID+"/")
+	require.NotNil(t, backend)
+	assert.Equal(t, "minio", backend.Provider)
+	assert.Equal(t, *tenant.DefaultStorageBackendID, backend.ID)
 }
 
 func TestResolveFileServiceFallsBackToEnvWhenWorkspaceHasNoBackend(t *testing.T) {
-	t.Setenv("STORAGE_TYPE", "local")
+	t.Setenv("STORAGE_TYPE", "minio")
+	t.Setenv("MINIO_BUCKET_NAME", "workspace")
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&types.Tenant{}, &types.StorageBackend{}))
@@ -74,8 +60,8 @@ func TestResolveFileServiceFallsBackToEnvWhenWorkspaceHasNoBackend(t *testing.T)
 
 	resolver := service.NewStorageBackendService(repository.NewStorageBackendRepository(db), db)
 	svc, provider, err := resolver.ResolveFileService(
-		context.Background(), &types.Tenant{ID: 9}, "", "", t.TempDir())
-	require.NoError(t, err)
-	assert.Equal(t, "local", provider)
-	require.NotNil(t, svc)
+		context.Background(), &types.Tenant{ID: 9}, "", "")
+	require.Error(t, err, "missing credentials must not fall back to disk")
+	require.Nil(t, svc)
+	require.Equal(t, "minio", provider)
 }

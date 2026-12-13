@@ -26,9 +26,9 @@ func TestMigrateLegacyStorageBackends(t *testing.T) {
 		storage_backend_id TEXT, cos_config TEXT, updated_at DATETIME, deleted_at DATETIME
 	)`).Error)
 	require.NoError(t, db.AutoMigrate(&types.StorageBackend{}))
-	tenantConfig, err := (&types.StorageEngineConfig{DefaultProvider: "local", Local: &types.LocalEngineConfig{PathPrefix: "workspace-a"}}).Value()
+	tenantConfig, err := (&types.StorageEngineConfig{DefaultProvider: "minio", MinIO: &types.MinIOEngineConfig{PathPrefix: "workspace-a"}}).Value()
 	require.NoError(t, err)
-	providerConfig, err := (types.StorageProviderConfig{Provider: "local"}).Value()
+	providerConfig, err := (types.StorageProviderConfig{Provider: "minio"}).Value()
 	require.NoError(t, err)
 	require.NoError(t, db.Exec("INSERT INTO tenants(id, name, storage_engine_config) VALUES (?, ?, ?)", 7, "workspace", tenantConfig).Error)
 	require.NoError(t, db.Exec("INSERT INTO knowledge_bases(id, tenant_id, storage_provider_config, cos_config) VALUES (?, ?, ?, ?)", "kb-a", 7, providerConfig, []byte("{}")).Error)
@@ -36,7 +36,7 @@ func TestMigrateLegacyStorageBackends(t *testing.T) {
 	migrateLegacyStorageBackends(db)
 
 	var backend types.StorageBackend
-	require.NoError(t, db.Where("tenant_id = ? AND provider = ? AND legacy_alias = ?", 7, "local", true).First(&backend).Error)
+	require.NoError(t, db.Where("tenant_id = ? AND provider = ? AND legacy_alias = ?", 7, "minio", true).First(&backend).Error)
 	assert.Equal(t, "workspace-a", backend.Config.PathPrefix)
 
 	var tenantDefault, kbBackend string

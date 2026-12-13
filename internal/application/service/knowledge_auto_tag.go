@@ -218,7 +218,7 @@ func (s *KnowledgeAutoTagService) Handle(ctx context.Context, task *asynq.Task) 
 	}
 
 	// Ask for the image-derived chunk types too, the same way summary
-	// enrichment (getSummary), graph post-processing and wiki ingest do: for a
+	// enrichment (getSummary), and wiki ingest do: for a
 	// scanned PDF parsed with OCR, the text chunks hold only image-reference
 	// placeholders while the real content lives in the image_ocr children.
 	// buildAutoTagDocumentContent already accepts these chunk types — until

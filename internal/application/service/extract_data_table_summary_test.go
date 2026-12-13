@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"knowledge-base-core/internal/testsupport/localfiles"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,6 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
 	"github.com/xuri/excelize/v2"
-	filesvc "knowledge-base-core/internal/application/service/file"
 	"knowledge-base-core/internal/models/chat"
 	"knowledge-base-core/internal/models/embedding"
 	"knowledge-base-core/internal/types"
@@ -105,7 +105,7 @@ type tableSummaryTenantService struct {
 
 func (tableSummaryTenantService) GetTenantByID(_ context.Context, id uint64) (*types.Tenant, error) {
 	return &types.Tenant{ID: id, RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{{
-		RetrieverType: types.VectorRetrieverType, RetrieverEngineType: types.PostgresRetrieverEngineType,
+		RetrieverType: types.VectorRetrieverType, RetrieverEngineType: types.RetrieverEngineType("postgres"),
 	}}}}, nil
 }
 
@@ -115,7 +115,7 @@ type tableSummaryIndex struct {
 }
 
 func (*tableSummaryIndex) EngineType() types.RetrieverEngineType {
-	return types.PostgresRetrieverEngineType
+	return types.RetrieverEngineType("postgres")
 }
 
 func (*tableSummaryIndex) Support() []types.RetrieverType {
@@ -161,7 +161,7 @@ func newTableSummaryOutputFixture(t *testing.T, results ...tableSummaryChatResul
 	svc := &DataTableSummaryService{
 		knowledgeService: f.svc, knowledgeBaseService: f.kbs, chunkService: f.chunks,
 		modelService: tableSummaryModelService{model: model}, tenantService: tableSummaryTenantService{},
-		fileService: filesvc.NewLocalFileService(dir, ""), sqlDB: db,
+		fileService: localfiles.NewLocalFileService(dir, ""), sqlDB: db,
 		retrieveEngine: tableSummaryRegistry{index: index},
 	}
 	payload, err := json.Marshal(DataTableSummaryPayload{TenantID: 7, KnowledgeID: "doc"})
@@ -284,7 +284,7 @@ func TestDataTableSummaryHandleMergedHeaderExcel(t *testing.T) {
 	svc := &DataTableSummaryService{
 		knowledgeService: f.svc, knowledgeBaseService: f.kbs, chunkService: f.chunks,
 		modelService: tableSummaryModelService{model: model}, tenantService: tableSummaryTenantService{},
-		fileService: filesvc.NewLocalFileService(dir, ""), sqlDB: db,
+		fileService: localfiles.NewLocalFileService(dir, ""), sqlDB: db,
 		retrieveEngine: tableSummaryRegistry{index: index},
 	}
 	payload, err := json.Marshal(DataTableSummaryPayload{TenantID: 7, KnowledgeID: "doc"})

@@ -21,16 +21,9 @@ func NewResourceCatalogWithStorage(
 	if global != nil {
 		global.LegacyAlias = false
 		switch global.Provider {
-		case "local", "minio":
+		case "minio":
 			// The process-wide drivers do not use the workspace path-prefix settings.
 			global.Config.PathPrefix = ""
-		case "s3", "oss", "obs":
-			if global.Config.PathPrefix == "" {
-				global.Config.PathPrefix = "knowledge-base-core/"
-			}
-		}
-		if global.Provider == "s3" {
-			global.Config.ForcePathStyle = false // initRawFileService uses NewS3FileService.
 		}
 	}
 	return &resourceCatalog{repo: repo, storage: storage, globalStorage: global}
@@ -161,31 +154,20 @@ func (s *resourceCatalog) ResolveStorageBinding(
 
 func resourceMatchesBackend(physical string, backend *types.StorageBackend) bool {
 	u, err := url.Parse(physical)
-	if err != nil || u.Scheme != backend.Provider || u.RawQuery != "" || u.Fragment != "" {
+	if backend.Provider != "minio" || err != nil || u.Scheme != backend.Provider || u.RawQuery != "" || u.Fragment != "" {
 		return false
-	}
-	if backend.Provider == "local" {
-		// local:// paths omit the root/prefix, so different local roots are ambiguous.
-		return true
 	}
 	if u.Host != backend.Config.BucketName &&
 		(u.Host == "" || u.Host != backend.Config.TempBucketName) {
 		return false
-	}
-	if backend.Provider == "cos" {
-		region, _, _ := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
-		return region == backend.Config.Region ||
-			(u.Host == backend.Config.TempBucketName && region == backend.Config.TempRegion)
 	}
 	return true
 }
 
 func resourceBackendLocation(backend *types.StorageBackend) string {
 	c := backend.Config
-	if backend.Provider != "local" {
-		// Object paths already include the key prefix; it does not affect reads.
-		c.PathPrefix = ""
-	}
+	// Object paths already include the key prefix; it does not affect reads.
+	c.PathPrefix = ""
 	return fmt.Sprintf("%s|%t|%t|%s|%s", c.LocationKey(backend.Provider),
 		c.UseSSL, c.ForcePathStyle, c.TempBucketName, c.TempRegion)
 }

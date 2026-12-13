@@ -77,8 +77,6 @@ func FormatMatchType(mt types.MatchType) string {
 		return "Parent Chunk Match"
 	case types.MatchTypeRelationChunk:
 		return "Relation Chunk Match"
-	case types.MatchTypeGraph:
-		return "Graph Match"
 	default:
 		return fmt.Sprintf("Unknown Type(%d)", mt)
 	}

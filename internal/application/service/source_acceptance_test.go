@@ -2,13 +2,11 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
 	"time"
 
-	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
 	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/models/embedding"
@@ -35,24 +33,6 @@ func TestFAQPartialFailureCountsAgree(t *testing.T) {
 	require.Equal(t, []any{2, 1, 1, 1}, []any{details["count"], details["partial_failed"], details["failed"], details["skipped"]})
 	require.Equal(t, []int{2, 1, 1, 1}, []int{result.SuccessCount, result.PartialFailedCount, result.FailedCount, result.SkippedCount})
 	require.Equal(t, []int{2, 1, 1, 1}, []int{saved.SuccessCount, saved.PartialFailedCount, saved.FailedCount, saved.SkippedCount})
-}
-
-func TestLegacyGraphJobDrainsFinalSlot(t *testing.T) {
-	ctx := context.Background()
-	svc, db := newKnowledgeSharedAccessService(t, nil)
-	require.NoError(t, db.Exec(spanTrackerTestDDL).Error)
-	seedKnowledge(t, db, &types.Knowledge{ID: "legacy", TenantID: 1, KnowledgeBaseID: "kb", Type: "file", ParseStatus: types.ParseStatusFinalizing, PendingSubtasksCount: 1})
-	tracker := NewSpanTracker(repository.NewKnowledgeSpanRepository(db), db)
-	_, attempt, err := tracker.OpenAttempt(ctx, "legacy", "")
-	require.NoError(t, err)
-	raw, err := json.Marshal(types.ExtractChunkPayload{TenantID: 1, KnowledgeID: "legacy", ChunkID: "old-chunk", Attempt: attempt})
-	require.NoError(t, err)
-	worker := NewChunkExtractService(svc.repo, tracker)
-	require.NoError(t, worker.Handle(ctx, asynq.NewTask(types.TypeChunkExtract, raw)))
-	row, err := svc.repo.GetKnowledgeByID(ctx, 1, "legacy")
-	require.NoError(t, err)
-	require.Zero(t, row.PendingSubtasksCount)
-	require.Equal(t, types.ParseStatusCompleted, row.ParseStatus)
 }
 
 type lastBatchFailure struct {

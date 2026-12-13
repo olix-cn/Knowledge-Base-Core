@@ -265,7 +265,6 @@ func TestProcessChunksSkipsEmbeddingModelWhenIndexingDisabled(t *testing.T) {
 		repo:         &embedFailureKnowledgeRepo{knowledge: knowledge},
 		chunkRepo:    chunkRepo,
 		modelService: embedFailureModelService{err: errors.New("must not be called")},
-		graphEngine:  parentChildGraphRepo{},
 		tenantRepo:   parentChildTenantRepo{},
 		task:         parentChildTaskEnqueuer{},
 	}

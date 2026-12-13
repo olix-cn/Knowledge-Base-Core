@@ -72,7 +72,6 @@ type knowledgeService struct {
 	modelService    interfaces.ModelService
 	task            interfaces.TaskEnqueuer
 	taskInspector   interfaces.TaskInspector
-	graphEngine     interfaces.RetrieveGraphRepository
 	redisClient     *redis.Client
 	kbShareService  interfaces.KBShareService
 	imageResolver   *docparser.ImageResolver
@@ -384,7 +383,7 @@ func (s *knowledgeService) skipStage(ctx context.Context, kid, name, reason stri
 
 // beginPostprocessSubspan opens a subspan beneath the postprocess stage
 // span for (kid, attempt). Async post-pipeline tasks (summary, question,
-// graph, wiki) call this on entry so their actual processing time shows
+// wiki) call this on entry so their actual processing time shows
 // up in the trace tree under postprocess instead of the stage looking
 // like an instant ~10ms enqueue.
 //
@@ -576,6 +575,9 @@ func (s *knowledgeService) checkStorageEngineConfigured(ctx context.Context, kb 
 		}
 	}
 	if provider != "" {
+		if provider != "minio" && s.storageResolver != nil {
+			return werrors.NewBadRequestError("storage requires migration to minio")
+		}
 		return nil
 	}
 	if s != nil && s.fileSvc != nil {

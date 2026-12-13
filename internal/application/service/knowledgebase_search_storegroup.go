@@ -210,7 +210,7 @@ func (s *knowledgeBaseService) authorizeKBAccess(
 // validateSameEmbeddingModel rejects multi-KB searches that span more than
 // one resolved embedding-model identity key. Single-KB calls no-op.
 //
-// Wiki-only / graph-only KBs (empty resolved key) are tolerated: if every
+// Wiki-only KBs (empty resolved key) are tolerated: if every
 // KB lacks an embedding model, validation passes and HybridSearch returns
 // an empty result set via the allBaseParamsEmpty fast path.
 //
@@ -229,7 +229,7 @@ func (s *knowledgeBaseService) validateSameEmbeddingModel(
 	for _, kb := range kbs {
 		k, ok := keys[kb.ID]
 		if !ok || k == "" {
-			// Wiki-only / graph-only carve-out: KB has no embedding model.
+			// Wiki-only carve-out: KB has no embedding model.
 			continue
 		}
 		if seen == "" {

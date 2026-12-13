@@ -3,6 +3,8 @@ package router
 import (
 	"context"
 	"errors"
+	"knowledge-base-core/internal/application/service/retriever"
+	"knowledge-base-core/internal/types"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,6 +24,12 @@ type readinessFiles struct {
 
 func (f readinessFiles) CheckConnectivity(context.Context) error { return f.err }
 
+type readinessIndex struct {
+	interfaces.RetrieveEngineRepository
+}
+
+func (readinessIndex) CheckConnectivity(context.Context) error                       { return nil }
+func (readinessIndex) CountDocument(context.Context, string, string) (uint64, error) { return 0, nil }
 func TestReadinessDependencies(t *testing.T) {
 	t.Setenv("DOCREADER_ADDR", "")
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -29,9 +37,11 @@ func TestReadinessDependencies(t *testing.T) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	defer sqlDB.Close()
+	registry := retriever.NewRetrieveEngineRegistry(nil, nil)
+	require.NoError(t, registry.Register(retriever.NewKVHybridRetrieveEngine(readinessIndex{}, types.QdrantRetrieverEngineType)))
 	probe := func(failure error) int {
 		r := gin.New()
-		r.GET("/ready", readiness(RouterParams{Operations: repository.NewSourceOperations(db), Files: readinessFiles{err: failure}}))
+		r.GET("/ready", readiness(RouterParams{Engines: registry, Operations: repository.NewSourceOperations(db), Files: readinessFiles{err: failure}}))
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
 		return rec.Code

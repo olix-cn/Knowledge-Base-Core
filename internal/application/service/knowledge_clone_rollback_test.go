@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"knowledge-base-core/internal/testsupport/localfiles"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,7 +23,7 @@ func cloneImageHash(data []byte) string {
 func cloneRollbackStorage(t *testing.T, f *documentWriteFixture) (interfaces.ResourceCatalog, interfaces.FileService) {
 	t.Helper()
 	catalog, _ := newResourceCatalogForTest(t)
-	physical := filesvc.NewLocalFileService(t.TempDir(), "")
+	physical := localfiles.NewLocalFileService(t.TempDir(), "")
 	f.svc.resourceCatalog = catalog
 	f.svc.fileSvc = filesvc.NewResourceCatalogFileService(physical, catalog)
 	return catalog, physical

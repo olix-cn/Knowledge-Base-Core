@@ -37,36 +37,6 @@ func TestValidateConnectionAddrSSRF(t *testing.T) {
 		wantError  bool
 	}{
 		{
-			name:       "elasticsearch private IP blocked",
-			engineType: types.ElasticsearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://10.0.0.5:9200"},
-			wantError:  true,
-		},
-		{
-			name:       "elasticsearch whitelisted host allowed",
-			engineType: types.ElasticsearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://vector.allowed.test:9200"},
-			wantError:  false,
-		},
-		{
-			name:       "opensearch loopback blocked",
-			engineType: types.OpenSearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://127.0.0.1:9200"},
-			wantError:  true,
-		},
-		{
-			name:       "milvus empty addr skipped (presence is validateConnectionConfig's job)",
-			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  false,
-		},
-		{
-			name:       "doris private IP blocked",
-			engineType: types.DorisRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "192.168.1.10:9030"},
-			wantError:  true,
-		},
-		{
 			name:       "qdrant host+port private IP blocked",
 			engineType: types.QdrantRetrieverEngineType,
 			config:     types.ConnectionConfig{Host: "10.1.2.3", Port: 6334},
@@ -79,39 +49,15 @@ func TestValidateConnectionAddrSSRF(t *testing.T) {
 			wantError:  false,
 		},
 		{
-			name:       "weaviate host ok but grpc_address private IP blocked",
-			engineType: types.WeaviateRetrieverEngineType,
-			config: types.ConnectionConfig{
-				Host:        "vector.allowed.test",
-				GrpcAddress: "10.0.0.9:50051",
-			},
-			wantError: true,
-		},
-		{
-			name:       "weaviate both fields whitelisted allowed",
-			engineType: types.WeaviateRetrieverEngineType,
-			config: types.ConnectionConfig{
-				Host:        "vector.allowed.test",
-				GrpcAddress: "vector.allowed.test:50051",
-			},
-			wantError: false,
-		},
-		{
-			name:       "sqlite skipped (no remote address)",
-			engineType: types.SQLiteRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-			wantError:  false,
-		},
-		{
 			name:       "unknown engine fails closed",
 			engineType: types.RetrieverEngineType("some-future-engine"),
-			config:     types.ConnectionConfig{Addr: "http://vector.allowed.test"},
+			config:     types.ConnectionConfig{Host: "vector.allowed.test"},
 			wantError:  true,
 		},
 		{
 			name:       "infinity (legacy, unmapped) fails closed",
-			engineType: types.InfinityRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://vector.allowed.test"},
+			engineType: types.RetrieverEngineType("infinity"),
+			config:     types.ConnectionConfig{Host: "vector.allowed.test"},
 			wantError:  true,
 		},
 	}
@@ -163,9 +109,7 @@ func TestValidateConnectionAddrSSRF_Completeness(t *testing.T) {
 		// All address fields point at a whitelisted host, so the only way to
 		// get an error is the fail-closed default branch (= missing mapping).
 		err := validateConnectionAddrSSRF(et, types.ConnectionConfig{
-			Addr:        "any.allowed.test",
-			Host:        "any.allowed.test",
-			GrpcAddress: "any.allowed.test",
+			Host: "any.allowed.test",
 		})
 		require.NoErrorf(t, err,
 			"engine %q is registerable but has no SSRF address mapping (fell into fail-closed default)", et)
@@ -186,20 +130,13 @@ func TestTestRawConnection_Rejections(t *testing.T) {
 			// postgres is not a user-registerable vector store; raw-testing it
 			// would otherwise dial the app's own DB host (credential oracle).
 			name:       "postgres rejected by engine allowlist",
-			engineType: types.PostgresRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "postgres://u:p@vector.allowed.test:5432/db"},
+			engineType: types.RetrieverEngineType("postgres"),
+			config:     types.ConnectionConfig{Host: "vector.allowed.test"},
 		},
 		{
-			// empty addr must be rejected by required-field validation before
-			// the driver falls back to its localhost:19530 default.
-			name:       "milvus empty addr rejected (no localhost fallback)",
-			engineType: types.MilvusRetrieverEngineType,
-			config:     types.ConnectionConfig{},
-		},
-		{
-			name:       "elasticsearch private IP rejected by SSRF",
-			engineType: types.ElasticsearchRetrieverEngineType,
-			config:     types.ConnectionConfig{Addr: "http://10.0.0.5:9200"},
+			name:       "qdrant private IP rejected by SSRF",
+			engineType: types.QdrantRetrieverEngineType,
+			config:     types.ConnectionConfig{Host: "10.0.0.5"},
 		},
 	}
 
@@ -218,10 +155,10 @@ func TestCreateStore_SSRFRejected(t *testing.T) {
 
 	store := &types.VectorStore{
 		TenantID:   1,
-		Name:       "es-internal",
-		EngineType: types.ElasticsearchRetrieverEngineType,
+		Name:       "qdrant-internal",
+		EngineType: types.QdrantRetrieverEngineType,
 		ConnectionConfig: types.ConnectionConfig{
-			Addr: "http://169.254.169.254:9200", // cloud metadata endpoint
+			Host: "169.254.169.254", // cloud metadata endpoint
 		},
 	}
 

@@ -186,6 +186,9 @@ func (s *StorageBackendService) SetDefault(ctx context.Context, tenantID uint64,
 			}
 			return err
 		}
+		if backend.Provider != "minio" {
+			return apperrors.NewBadRequestError("storage backend requires migration to minio")
+		}
 		if backend.Status != types.StorageBackendStatusActive {
 			return apperrors.NewBadRequestError("only an active storage backend can be the default")
 		}
@@ -200,27 +203,8 @@ func (s *StorageBackendService) Test(ctx context.Context, backend *types.Storage
 	if err := validateStorageBackendEndpoint(backend); err != nil {
 		return err
 	}
-	if backend.Provider == "local" {
-		baseDir := strings.TrimSpace(os.Getenv("LOCAL_STORAGE_BASE_DIR"))
-		if baseDir == "" {
-			baseDir = "/data/files"
-		}
-		safeDir, err := secutils.SafeJoinUnderBase(baseDir, backend.Config.PathPrefix)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(safeDir, 0o755); err != nil {
-			return fmt.Errorf("create local storage directory: %w", err)
-		}
-	}
 	c := backend.Config
 	switch backend.Provider {
-	case "local":
-		fileService, _, err := filesvc.NewFileServiceFromStorageConfig("local", backend.ToStorageEngineConfig(), "")
-		if err != nil {
-			return err
-		}
-		return fileService.CheckConnectivity(ctx)
 	case "minio":
 		if c.Mode == "docker" {
 			c.Endpoint = os.Getenv("MINIO_ENDPOINT")
@@ -231,18 +215,6 @@ func (s *StorageBackendService) Test(ctx context.Context, backend *types.Storage
 			}
 		}
 		return filesvc.CheckMinioConnectivity(ctx, c.Endpoint, c.AccessKeyID, c.SecretAccessKey, c.BucketName, c.UseSSL)
-	case "cos":
-		return filesvc.CheckCosConnectivity(ctx, c.BucketName, c.Region, c.AccessKeyID, c.SecretAccessKey)
-	case "tos":
-		return filesvc.CheckTosConnectivity(ctx, c.Endpoint, c.Region, c.AccessKeyID, c.SecretAccessKey, c.BucketName)
-	case "s3":
-		return filesvc.CheckS3ConnectivityWithOptions(ctx, c.Endpoint, c.AccessKeyID, c.SecretAccessKey, c.BucketName, c.Region, c.ForcePathStyle)
-	case "oss":
-		return filesvc.CheckOssConnectivity(ctx, c.Endpoint, c.Region, c.AccessKeyID, c.SecretAccessKey, c.BucketName)
-	case "ks3":
-		return filesvc.CheckKS3Connectivity(ctx, c.Endpoint, c.Region, c.AccessKeyID, c.SecretAccessKey, c.BucketName)
-	case "obs":
-		return filesvc.CheckObsConnectivity(ctx, c.Endpoint, c.Region, c.AccessKeyID, c.SecretAccessKey, c.BucketName)
 	default:
 		return fmt.Errorf("unsupported storage provider: %s", backend.Provider)
 	}
@@ -297,8 +269,14 @@ func (s *StorageBackendService) ResolveBackend(ctx context.Context, tenant *type
 	tenant = s.hydrateTenantStorage(ctx, tenant)
 	backendID = strings.TrimSpace(backendID)
 	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider != "" && provider != "minio" {
+		return nil, fmt.Errorf("unsupported storage provider %q, migrate to minio", provider)
+	}
 	if backendID == "" && provider != "" {
 		backend, err := s.repo.FindLegacyAlias(ctx, tenant.ID, provider)
+		if backend != nil && backend.Status != types.StorageBackendStatusActive {
+			return nil, fmt.Errorf("storage backend is not active")
+		}
 		if err != nil || backend != nil {
 			return backend, err
 		}
@@ -314,6 +292,9 @@ func (s *StorageBackendService) ResolveBackend(ctx context.Context, tenant *type
 		if backend == nil {
 			return nil, fmt.Errorf("storage backend not found")
 		}
+		if backend.Provider != "minio" {
+			return nil, fmt.Errorf("storage backend %s requires migration to minio", backend.ID)
+		}
 		if backend.Status != types.StorageBackendStatusActive {
 			return nil, fmt.Errorf("storage backend is not active")
 		}
@@ -322,7 +303,7 @@ func (s *StorageBackendService) ResolveBackend(ctx context.Context, tenant *type
 	return nil, nil
 }
 
-func (s *StorageBackendService) ResolveFileService(ctx context.Context, tenant *types.Tenant, backendID, provider, localBaseDir string) (interfaces.FileService, string, error) {
+func (s *StorageBackendService) ResolveFileService(ctx context.Context, tenant *types.Tenant, backendID, provider string) (interfaces.FileService, string, error) {
 	if tenant == nil {
 		return nil, "", fmt.Errorf("workspace context missing")
 	}
@@ -332,7 +313,7 @@ func (s *StorageBackendService) ResolveFileService(ctx context.Context, tenant *
 		return nil, "", err
 	}
 	if backend != nil {
-		inner, provider, err := filesvc.NewFileServiceFromStorageConfig(backend.Provider, backend.ToStorageEngineConfig(), localBaseDir)
+		inner, provider, err := filesvc.NewFileServiceFromStorageConfig(backend.Provider, backend.ToStorageEngineConfig())
 		if err != nil {
 			return nil, provider, err
 		}
@@ -351,7 +332,6 @@ func (s *StorageBackendService) ResolveFileService(ctx context.Context, tenant *
 	inner, resolvedProvider, err := filesvc.NewFileServiceFromStorageConfig(
 		provider,
 		sec,
-		localBaseDir,
 	)
 	if err != nil {
 		return nil, resolvedProvider, err
@@ -360,7 +340,7 @@ func (s *StorageBackendService) ResolveFileService(ctx context.Context, tenant *
 }
 
 func validateStorageBackendEndpoint(backend *types.StorageBackend) error {
-	if backend.Provider == "local" || (backend.Provider == "minio" && backend.Config.Mode == "docker") {
+	if backend.Provider == "minio" && backend.Config.Mode == "docker" {
 		return nil
 	}
 	endpoint := strings.TrimSpace(backend.Config.Endpoint)

@@ -58,15 +58,15 @@ const (
 // KnowledgeBase represents a knowledge base entity
 type KnowledgeBase struct {
 	// Unique identifier of the knowledge base
-	ID string `yaml:"id"                      json:"id"                      gorm:"type:varchar(36);primaryKey" extensions:"x-agent=knowledge_base_id,x-agent-response"`
+	ID string `yaml:"id"                      json:"id"                      gorm:"type:varchar(36);primaryKey"`
 	// Name of the knowledge base
-	Name string `yaml:"name"                    json:"name"                    binding:"required" extensions:"x-agent,x-agent-required"`
+	Name string `yaml:"name"                    json:"name"                    binding:"required"`
 	// Type of the knowledge base: document, faq or wiki. Empty means document.
-	Type string `yaml:"type"                    json:"type"                    gorm:"type:varchar(32);default:'document'" enums:"document,faq,wiki" extensions:"x-agent"`
+	Type string `yaml:"type"                    json:"type"                    gorm:"type:varchar(32);default:'document'" enums:"document,faq,wiki"`
 	// Whether this knowledge base is temporary (ephemeral) and should be hidden from UI
 	IsTemporary bool `yaml:"is_temporary"            json:"is_temporary"            gorm:"default:false"`
 	// Description of the knowledge base
-	Description string `yaml:"description"             json:"description" extensions:"x-agent"`
+	Description string `yaml:"description"             json:"description"`
 	// Workspace ID
 	TenantID uint64 `yaml:"tenant_id"               json:"tenant_id"`
 	// CreatorID records the user ID of whoever originally created the KB.
@@ -76,23 +76,23 @@ type KnowledgeBase struct {
 	// RBAC migration backfilled the column to the workspace Owner.
 	CreatorID string `yaml:"creator_id"              json:"creator_id"              gorm:"type:varchar(36);index"`
 	// Chunking configuration
-	ChunkingConfig ChunkingConfig `yaml:"chunking_config"         json:"chunking_config"         gorm:"type:json" extensions:"x-agent,x-agent-detail"`
+	ChunkingConfig ChunkingConfig `yaml:"chunking_config"         json:"chunking_config"         gorm:"type:json"`
 	// Image processing configuration
-	ImageProcessingConfig ImageProcessingConfig `yaml:"image_processing_config" json:"image_processing_config" gorm:"type:json" extensions:"x-agent,x-agent-detail"`
+	ImageProcessingConfig ImageProcessingConfig `yaml:"image_processing_config" json:"image_processing_config" gorm:"type:json"`
 	// ID of the embedding model. model.list returns the ids. Cannot change after the knowledge base has documents.
-	EmbeddingModelID string `yaml:"embedding_model_id"      json:"embedding_model_id" extensions:"x-agent=embedding_model_id"`
+	EmbeddingModelID string `yaml:"embedding_model_id"      json:"embedding_model_id"`
 	// Summary model ID. model.list returns the ids. Used for summaries, and as
 	// the default for auto-tagging and the AI description.
-	SummaryModelID string `yaml:"summary_model_id"        json:"summary_model_id" extensions:"x-agent=summary_model_id"`
+	SummaryModelID string `yaml:"summary_model_id"        json:"summary_model_id"`
 	// VLM config
-	VLMConfig VLMConfig `yaml:"vlm_config"              json:"vlm_config"              gorm:"type:json" extensions:"x-agent,x-agent-detail"`
+	VLMConfig VLMConfig `yaml:"vlm_config"              json:"vlm_config"              gorm:"type:json"`
 	// ASR config (Automatic Speech Recognition)
-	ASRConfig ASRConfig `yaml:"asr_config"              json:"asr_config"              gorm:"type:json" extensions:"x-agent,x-agent-detail"`
+	ASRConfig ASRConfig `yaml:"asr_config"              json:"asr_config"              gorm:"type:json"`
 	// Storage provider config (new): only stores provider selection; credentials from workspace StorageEngineConfig
 	StorageProviderConfig *StorageProviderConfig `yaml:"storage_provider_config" json:"storage_provider_config"  gorm:"column:storage_provider_config;type:jsonb"`
 	// StorageBackendID binds this KB to one concrete storage instance. The
 	// legacy provider field remains readable during migration only.
-	StorageBackendID *string `yaml:"storage_backend_id" json:"storage_backend_id,omitempty" gorm:"column:storage_backend_id;type:varchar(36);default:null" extensions:"x-agent=storage_backend_id"`
+	StorageBackendID *string `yaml:"storage_backend_id" json:"storage_backend_id,omitempty" gorm:"column:storage_backend_id;type:varchar(36);default:null"`
 	// Deprecated: legacy COS config column. Kept for backward compatibility with old data.
 	StorageConfig StorageConfig `yaml:"-" json:"storage_config" gorm:"column:cos_config;type:json"`
 	// VectorStoreID references the VectorStore this knowledge base is bound to.
@@ -101,41 +101,38 @@ type KnowledgeBase struct {
 	// This field is set once at creation time and must not be modified afterwards;
 	// enforcement lives at the GORM layer (`<-:create`) plus the service-layer
 	// KB update path, which omits this field from its update DTO.
-	VectorStoreID *string `yaml:"vector_store_id"         json:"vector_store_id,omitempty" gorm:"column:vector_store_id;type:varchar(36);<-:create" extensions:"x-agent=vector_store_id"`
-	// Extract config
-	ExtractConfig *ExtractConfig `yaml:"extract_config"          json:"extract_config"          gorm:"column:extract_config;type:json" extensions:"x-agent,x-agent-detail"`
-	// FAQConfig stores FAQ specific configuration such as indexing strategy
-	FAQConfig *FAQConfig `yaml:"faq_config"              json:"faq_config"              gorm:"column:faq_config;type:json" extensions:"x-agent,x-agent-detail"`
+	VectorStoreID *string    `yaml:"vector_store_id"         json:"vector_store_id,omitempty" gorm:"column:vector_store_id;type:varchar(36);<-:create"`
+	FAQConfig     *FAQConfig `yaml:"faq_config"              json:"faq_config"              gorm:"column:faq_config;type:json"`
 	// QuestionGenerationConfig stores question generation configuration for document knowledge bases
-	QuestionGenerationConfig *QuestionGenerationConfig `yaml:"question_generation_config" json:"question_generation_config" gorm:"column:question_generation_config;type:json" extensions:"x-agent,x-agent-detail"`
+	QuestionGenerationConfig *QuestionGenerationConfig `yaml:"question_generation_config" json:"question_generation_config" gorm:"column:question_generation_config;type:json"`
 	// AutoTagConfig controls asynchronous association of existing tags after parsing.
-	AutoTagConfig *AutoTagConfig `yaml:"auto_tag_config" json:"auto_tag_config" gorm:"type:json" extensions:"x-agent,x-agent-detail"`
+	AutoTagConfig *AutoTagConfig `yaml:"auto_tag_config" json:"auto_tag_config" gorm:"type:json"`
 	// ProfileConfig controls automatic generation of the knowledge-base
 	// description from per-document profiles (document knowledge bases only).
-	ProfileConfig *KnowledgeBaseProfileConfig `yaml:"profile_config" json:"profile_config" gorm:"column:profile_config;type:json" extensions:"x-agent,x-agent-detail"` //nolint:lll // one-line struct tag
+	ProfileConfig *KnowledgeBaseProfileConfig `yaml:"profile_config" json:"profile_config" gorm:"column:profile_config;type:json"` //nolint:lll // one-line struct tag
 	// GeneratedProfile is the machine-generated description: a gist, merged
 	// topics, typical questions and the aggregate snapshot they came from. It
 	// never overwrites the user-authored Description; both are shown to agents.
 	GeneratedProfile *KnowledgeBaseProfile `yaml:"generated_profile" json:"generated_profile,omitempty" gorm:"column:generated_profile;type:json"` //nolint:lll // one-line struct tag
 	// WikiConfig stores wiki-specific configuration (only for wiki type knowledge bases)
-	WikiConfig *WikiConfig `yaml:"wiki_config"             json:"wiki_config"             gorm:"column:wiki_config;type:json" extensions:"x-agent,x-agent-detail"`
+	WikiConfig *WikiConfig `yaml:"wiki_config"             json:"wiki_config"             gorm:"column:wiki_config;type:json"`
 	// IndexingStrategy controls which indexing pipelines are active for this knowledge base.
-	// Pipelines: vector search, keyword search, wiki generation, knowledge graph extraction.
-	IndexingStrategy IndexingStrategy `yaml:"indexing_strategy"       json:"indexing_strategy"       gorm:"column:indexing_strategy;type:json" extensions:"x-agent,x-agent-response"`
+	// Pipelines: vector search, keyword search, wiki generation.
+	IndexingStrategy IndexingStrategy `yaml:"indexing_strategy"       json:"indexing_strategy"       gorm:"column:indexing_strategy;type:json"`
 	// Creation time of the knowledge base
 	CreatedAt time.Time `yaml:"created_at"              json:"created_at"`
 	// Last updated time of the knowledge base
-	UpdatedAt time.Time `yaml:"updated_at"              json:"updated_at" extensions:"x-agent,x-agent-response"`
+	UpdatedAt time.Time `yaml:"updated_at"              json:"updated_at"`
 	// Deletion time of the knowledge base
 	DeletedAt gorm.DeletedAt `yaml:"deleted_at"              json:"deleted_at"              gorm:"index"`
 	// Knowledge count (not stored in database, calculated on query)
-	KnowledgeCount int64 `yaml:"knowledge_count"         json:"knowledge_count"         gorm:"-" extensions:"x-agent,x-agent-response"`
+	KnowledgeCount int64 `yaml:"knowledge_count"         json:"knowledge_count"         gorm:"-"`
 	// Chunk count (not stored in database, calculated on query)
-	ChunkCount int64 `yaml:"chunk_count"             json:"chunk_count"             gorm:"-" extensions:"x-agent,x-agent-response"`
+	ChunkCount int64 `yaml:"chunk_count"             json:"chunk_count"             gorm:"-"`
 	// IsProcessing indicates if there is a processing import task (for FAQ type knowledge bases)
-	IsProcessing bool `yaml:"is_processing"           json:"is_processing"           gorm:"-" extensions:"x-agent,x-agent-response"`
+	IsProcessing bool `yaml:"is_processing"           json:"is_processing"           gorm:"-"`
 	// ProcessingCount indicates the number of knowledge items being processed (for document type knowledge bases)
-	ProcessingCount int64 `yaml:"processing_count"        json:"processing_count"        gorm:"-" extensions:"x-agent,x-agent-response"`
+	ProcessingCount int64 `yaml:"processing_count"        json:"processing_count"        gorm:"-"`
 	// ShareCount indicates the number of organizations this knowledge base is shared with (not stored in database)
 	ShareCount int64 `yaml:"share_count"             json:"share_count"             gorm:"-"`
 	// CreatorName 是 CreatorID 对应用户的展示名（username / email 等），
@@ -178,8 +175,6 @@ type KnowledgeBaseConfig struct {
 	StorageBackendID *string `json:"storage_backend_id,omitempty"`
 	// ASRConfig replaces speech-recognition settings when set. nil means no change.
 	ASRConfig *ASRConfig `json:"asr_config,omitempty"`
-	// ExtractConfig replaces graph extraction settings when set. nil means no change.
-	ExtractConfig *ExtractConfig `json:"extract_config,omitempty"`
 	// QuestionGenerationConfig replaces generated-question settings when set. nil means no change.
 	QuestionGenerationConfig *QuestionGenerationConfig `json:"question_generation_config,omitempty"`
 }
@@ -196,13 +191,13 @@ const (
 // document tags unexpectedly.
 type AutoTagConfig struct {
 	// Enabled turns automatic tagging on. The model picks from tags that already exist.
-	Enabled bool `yaml:"enabled" json:"enabled" extensions:"x-agent=auto_tag_enabled"`
+	Enabled bool `yaml:"enabled" json:"enabled"`
 	// ModelID overrides the summary model. Empty uses summary_model_id.
-	ModelID string `yaml:"model_id,omitempty" json:"model_id,omitempty" extensions:"x-agent=auto_tag_model_id"`
+	ModelID string `yaml:"model_id,omitempty" json:"model_id,omitempty"`
 	// MaxTags is how many tags one document may receive, from 1 to 10.
-	MaxTags int `yaml:"max_tags,omitempty" json:"max_tags,omitempty" minimum:"1" maximum:"10" extensions:"x-agent=auto_tag_max_tags"`
+	MaxTags int `yaml:"max_tags,omitempty" json:"max_tags,omitempty" minimum:"1" maximum:"10"`
 	// SkipIfTagged leaves a document alone when it already has tags. Empty means yes.
-	SkipIfTagged *bool `yaml:"skip_if_tagged,omitempty" json:"skip_if_tagged,omitempty" extensions:"x-agent=auto_tag_skip_if_tagged"`
+	SkipIfTagged *bool `yaml:"skip_if_tagged,omitempty" json:"skip_if_tagged,omitempty"`
 }
 
 // ShouldSkipIfTagged reports whether documents with existing tags are left
@@ -252,45 +247,45 @@ func (c *AutoTagConfig) Normalize() {
 
 // ParserEngineRule maps a set of file types to a specific parser engine.
 type ParserEngineRule struct {
-	FileTypes []string `yaml:"file_types" json:"file_types" extensions:"x-agent"`
-	Engine    string   `yaml:"engine"     json:"engine" extensions:"x-agent"`
+	FileTypes []string `yaml:"file_types" json:"file_types"`
+	Engine    string   `yaml:"engine"     json:"engine"`
 	// XLSXFirstRowAsHeader restores row-1 column context for flat XLSX tables.
 	// nil preserves the parser default; an explicit false disables the mode.
-	XLSXFirstRowAsHeader *bool `yaml:"xlsx_first_row_as_header,omitempty" json:"xlsx_first_row_as_header,omitempty" extensions:"x-agent"`
+	XLSXFirstRowAsHeader *bool `yaml:"xlsx_first_row_as_header,omitempty" json:"xlsx_first_row_as_header,omitempty"`
 }
 
 // ChunkingConfig represents the document splitting configuration
 type ChunkingConfig struct {
 	// Chunk size in characters. Empty on create uses the server default.
-	ChunkSize int `yaml:"chunk_size"    json:"chunk_size" minimum:"100" maximum:"10000" extensions:"x-agent"`
+	ChunkSize int `yaml:"chunk_size"    json:"chunk_size" minimum:"100" maximum:"10000"`
 	// Chunk overlap in characters.
-	ChunkOverlap int `yaml:"chunk_overlap" json:"chunk_overlap" minimum:"0" maximum:"5000" extensions:"x-agent"`
+	ChunkOverlap int `yaml:"chunk_overlap" json:"chunk_overlap" minimum:"0" maximum:"5000"`
 	// Separators, in the order they are tried.
-	Separators []string `yaml:"separators"    json:"separators" extensions:"x-agent,x-agent-maximum=20"`
+	Separators []string `yaml:"separators"    json:"separators"`
 	// ParserEngineRules configures which parser engine to use for each file type.
 	// When empty, DefaultParserEngine is used (builtin/simple routing, except
 	// types that only a specific engine can parse: ppt/pptx fall back to
 	// markitdown). A linked anydoc binding is preferred for every type it
 	// converts.
-	ParserEngineRules []ParserEngineRule `yaml:"parser_engine_rules,omitempty" json:"parser_engine_rules,omitempty" extensions:"x-agent,x-agent-response"`
+	ParserEngineRules []ParserEngineRule `yaml:"parser_engine_rules,omitempty" json:"parser_engine_rules,omitempty"`
 	// EnableParentChild splits into large parent chunks and small child chunks.
 	// Search matches a child and returns its parent.
-	EnableParentChild bool `yaml:"enable_parent_child,omitempty" json:"enable_parent_child,omitempty" extensions:"x-agent"`
+	EnableParentChild bool `yaml:"enable_parent_child,omitempty" json:"enable_parent_child,omitempty"`
 	// ParentChunkSize is the size of parent chunks (default: 4096).
 	// Only used when EnableParentChild is true.
-	ParentChunkSize int `yaml:"parent_chunk_size,omitempty" json:"parent_chunk_size,omitempty" minimum:"1" maximum:"20000" extensions:"x-agent"`
+	ParentChunkSize int `yaml:"parent_chunk_size,omitempty" json:"parent_chunk_size,omitempty" minimum:"1" maximum:"20000"`
 	// ChildChunkSize is the size of child chunks used for embedding (default: 384).
 	// Only used when EnableParentChild is true.
-	ChildChunkSize int `yaml:"child_chunk_size,omitempty" json:"child_chunk_size,omitempty" minimum:"1" maximum:"10000" extensions:"x-agent"`
+	ChildChunkSize int `yaml:"child_chunk_size,omitempty" json:"child_chunk_size,omitempty" minimum:"1" maximum:"10000"`
 	// Strategy selects how documents are split: auto, heading, heuristic,
 	// recursive or legacy. Empty keeps the server default.
-	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty" enums:"auto,heading,heuristic,recursive,legacy" extensions:"x-agent"`
+	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty" enums:"auto,heading,heuristic,recursive,legacy"`
 	// TokenLimit caps chunk size in approximate tokens. 0 uses ChunkSize as a character count.
-	TokenLimit int `yaml:"token_limit,omitempty" json:"token_limit,omitempty" minimum:"0" maximum:"100000" extensions:"x-agent"`
+	TokenLimit int `yaml:"token_limit,omitempty" json:"token_limit,omitempty" minimum:"0" maximum:"100000"`
 	// Languages hints the splitter, for example de or zh. Empty detects the language from the document.
-	Languages []string `yaml:"languages,omitempty" json:"languages,omitempty" extensions:"x-agent,x-agent-maximum=20"`
+	Languages []string `yaml:"languages,omitempty" json:"languages,omitempty"`
 	// TableMetadataInstructions is extra guidance for CSV and Excel summaries. The output format stays fixed.
-	TableMetadataInstructions string `yaml:"table_metadata_instructions,omitempty" json:"table_metadata_instructions,omitempty" extensions:"x-agent,x-agent-detail,x-agent-max-bytes=4000"`
+	TableMetadataInstructions string `yaml:"table_metadata_instructions,omitempty" json:"table_metadata_instructions,omitempty"`
 }
 
 // defaultParserEngineByType maps file types the builtin/simple engines cannot
@@ -362,7 +357,7 @@ func normalizeParserFileType(fileType string) string {
 // StorageProviderConfig stores the KB-level storage provider selection.
 // Credentials are managed at the tenant level (StorageEngineConfig).
 type StorageProviderConfig struct {
-	Provider string `yaml:"provider" json:"provider"` // "local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"
+	Provider string `yaml:"provider" json:"provider"`
 }
 
 func (c StorageProviderConfig) Value() (driver.Value, error) {
@@ -535,7 +530,7 @@ func ParseProviderScheme(filePath string) string {
 // ImageProcessingConfig represents the image processing configuration
 type ImageProcessingConfig struct {
 	// Model ID used when describing images. Empty uses the knowledge base's caption model.
-	ModelID string `yaml:"model_id" json:"model_id" extensions:"x-agent=image_model_id"`
+	ModelID string `yaml:"model_id" json:"model_id"`
 	// ImageActions overrides the built-in attribute→work table (see
 	// DefaultImageActions). A nil value keeps the conservative default: run OCR
 	// for block text and data visuals. What to do about an image whose
@@ -551,26 +546,26 @@ type ImageProcessingConfig struct {
 	// the attribute policy decides whether OCR runs for it. A single upload can
 	// override it per document through
 	// KnowledgeProcessOverrides.ImageAttrsEnabled.
-	ImageAttrsEnabled bool `yaml:"image_attrs_enabled,omitempty" json:"image_attrs_enabled,omitempty" extensions:"x-agent"` //nolint:lll // one-line struct tag
+	ImageAttrsEnabled bool `yaml:"image_attrs_enabled,omitempty" json:"image_attrs_enabled,omitempty"` //nolint:lll // one-line struct tag
 	// ImagePipelineID selects the image pipeline by id, so the choice the
 	// settings panel offers is the choice the backend runs. It is unset on
 	// knowledge bases configured before the field existed; those follow
 	// ImageAttrsEnabled — see ResolveImagePipelineID. An explicit id always
 	// wins over the switch.
-	ImagePipelineID string `yaml:"image_pipeline,omitempty" json:"image_pipeline,omitempty" enums:"default,smartocr" extensions:"x-agent"`
+	ImagePipelineID string `yaml:"image_pipeline,omitempty" json:"image_pipeline,omitempty" enums:"default,smartocr"`
 	// ImagePipelineParams holds the tunables of ImagePipelineID, keyed by each
 	// field's slot — the pipeline id joined to the field's own key, built by
 	// SlotKey and read back by ImagePipelineParam. The map travels whole: a key
 	// a pipeline no longer declares is dropped when the run reads it, so an old
 	// stored config stays loadable rather than being rewritten on save.
-	ImagePipelineParams map[string]any `yaml:"image_pipeline_params,omitempty" json:"image_pipeline_params,omitempty" extensions:"x-agent,x-agent-response,x-agent-keys=default.caption_enabled|default.ocr_enabled"`
+	ImagePipelineParams map[string]any `yaml:"image_pipeline_params,omitempty" json:"image_pipeline_params,omitempty"`
 	// ImageVectorEnabled lets a knowledge base whose embedding model takes
 	// images index each image by its own vector and recall it with one. It
 	// is off by default on purpose: a model that takes images is also used
 	// for plain text, and turning this on costs an embedding call per image
 	// and widens vector recall. Existing knowledge bases stay off after an
 	// upgrade because the stored JSON has no such key.
-	ImageVectorEnabled bool `yaml:"image_vector_enabled,omitempty" json:"image_vector_enabled,omitempty" extensions:"x-agent"` //nolint:lll // one-line struct tag
+	ImageVectorEnabled bool `yaml:"image_vector_enabled,omitempty" json:"image_vector_enabled,omitempty"` //nolint:lll // one-line struct tag
 }
 
 // The modes the preprocessing action's own switch accepts, and what each means:
@@ -697,13 +692,13 @@ func (c *ImageProcessingConfig) Scan(value interface{}) error {
 // VLMConfig represents the VLM configuration
 type VLMConfig struct {
 	// Enabled turns image captions on. Also send vlm_model_id.
-	Enabled bool `yaml:"enabled" json:"enabled" extensions:"x-agent=vlm_enabled"`
+	Enabled bool `yaml:"enabled" json:"enabled"`
 	// Model that writes image captions. model.list returns the ids.
-	ModelID string `yaml:"model_id" json:"model_id" extensions:"x-agent=vlm_model_id"`
+	ModelID string `yaml:"model_id" json:"model_id"`
 	// DescriptionLanguage is the language of generated image captions. Empty follows the document language.
-	DescriptionLanguage string `yaml:"description_language,omitempty" json:"description_language,omitempty" extensions:"x-agent=vlm_language"`
+	DescriptionLanguage string `yaml:"description_language,omitempty" json:"description_language,omitempty"`
 	// CustomInstructions adds image-reading guidance. The OCR and Markdown format stay fixed.
-	CustomInstructions string `yaml:"custom_instructions,omitempty" json:"custom_instructions,omitempty" extensions:"x-agent=vlm_instructions,x-agent-detail,x-agent-max-bytes=4000"`
+	CustomInstructions string `yaml:"custom_instructions,omitempty" json:"custom_instructions,omitempty"`
 
 	// 兼容老版本
 	// Model Name
@@ -736,13 +731,13 @@ func (c VLMConfig) IsEnabled() bool {
 // These generated questions will be indexed separately to improve recall
 type QuestionGenerationConfig struct {
 	// ModelID selects a chat model for questions. Empty inherits the summary model.
-	ModelID string `yaml:"model_id,omitempty" json:"model_id,omitempty" extensions:"x-agent=question_model_id"`
+	ModelID string `yaml:"model_id,omitempty" json:"model_id,omitempty"`
 	// Enabled turns question generation on. Generated questions are indexed beside the chunk.
-	Enabled bool `yaml:"enabled"  json:"enabled" extensions:"x-agent=question_generation_enabled"`
+	Enabled bool `yaml:"enabled"  json:"enabled"`
 	// QuestionCount is how many questions to write per chunk, from 1 to 10.
-	QuestionCount int `yaml:"question_count" json:"question_count" minimum:"1" maximum:"10" extensions:"x-agent=question_count"`
+	QuestionCount int `yaml:"question_count" json:"question_count" minimum:"1" maximum:"10"`
 	// CustomInstructions describes who the questions are for. The question format stays fixed.
-	CustomInstructions string `yaml:"custom_instructions,omitempty" json:"custom_instructions,omitempty" extensions:"x-agent=question_instructions,x-agent-detail,x-agent-max-bytes=4000"`
+	CustomInstructions string `yaml:"custom_instructions,omitempty" json:"custom_instructions,omitempty"`
 }
 
 // Value implements the driver.Valuer interface
@@ -782,11 +777,11 @@ func (c *VLMConfig) Scan(value interface{}) error {
 // ASRConfig represents the ASR (Automatic Speech Recognition) configuration
 type ASRConfig struct {
 	// Enabled turns speech transcription on. Also send asr_model_id.
-	Enabled bool `yaml:"enabled" json:"enabled" extensions:"x-agent=asr_enabled"`
+	Enabled bool `yaml:"enabled" json:"enabled"`
 	// Model that transcribes audio. model.list returns the ids.
-	ModelID string `yaml:"model_id" json:"model_id" extensions:"x-agent=asr_model_id"`
+	ModelID string `yaml:"model_id" json:"model_id"`
 	// Language is an optional hint for transcription, such as zh or en.
-	Language string `yaml:"language" json:"language" extensions:"x-agent=asr_language"`
+	Language string `yaml:"language" json:"language"`
 }
 
 // IsASREnabled checks if ASR is enabled with a valid model
@@ -811,43 +806,12 @@ func (c *ASRConfig) Scan(value interface{}) error {
 	return json.Unmarshal(b, c)
 }
 
-// ExtractConfig represents the extract configuration for a knowledge base
-type ExtractConfig struct {
-	// Enabled turns graph extraction on. Node and relation types are edited in the knowledge base editor.
-	Enabled bool `yaml:"enabled"   json:"enabled" extensions:"x-agent=extract_enabled"`
-	// Text is the extraction prompt. Required when extraction is on and no text is saved yet.
-	Text string `yaml:"text"      json:"text,omitempty" extensions:"x-agent=extract_text,x-agent-detail,x-agent-max-bytes=8000"`
-	// Tags are the entity labels extraction may use.
-	Tags      []string         `yaml:"tags"      json:"tags,omitempty" extensions:"x-agent=extract_tags,x-agent-maximum=50"`
-	Nodes     []*GraphNode     `yaml:"nodes"     json:"nodes,omitempty"`
-	Relations []*GraphRelation `yaml:"relations" json:"relations,omitempty"`
-	// CustomInstructions adds domain guidance. The graph output format stays fixed.
-	CustomInstructions string `yaml:"custom_instructions,omitempty" json:"custom_instructions,omitempty" extensions:"x-agent=extract_instructions,x-agent-detail,x-agent-max-bytes=4000"`
-}
-
-// Value implements the driver.Valuer interface, used to convert ExtractConfig to database value
-func (e ExtractConfig) Value() (driver.Value, error) {
-	return json.Marshal(e)
-}
-
-// Scan implements the sql.Scanner interface, used to convert database value to ExtractConfig
-func (e *ExtractConfig) Scan(value interface{}) error {
-	if value == nil {
-		return nil
-	}
-	b, ok := value.([]byte)
-	if !ok {
-		return nil
-	}
-	return json.Unmarshal(b, e)
-}
-
 // FAQConfig 存储 FAQ 知识库的特有配置
 type FAQConfig struct {
 	// IndexMode is question_only or question_answer.
-	IndexMode FAQIndexMode `yaml:"index_mode"          json:"index_mode" enums:"question_only,question_answer" extensions:"x-agent=faq_index_mode"`
+	IndexMode FAQIndexMode `yaml:"index_mode"          json:"index_mode" enums:"question_only,question_answer"`
 	// QuestionIndexMode is combined or separate.
-	QuestionIndexMode FAQQuestionIndexMode `yaml:"question_index_mode" json:"question_index_mode" enums:"combined,separate" extensions:"x-agent=faq_question_index_mode"`
+	QuestionIndexMode FAQQuestionIndexMode `yaml:"question_index_mode" json:"question_index_mode" enums:"combined,separate"`
 }
 
 // Value implements driver.Valuer
@@ -924,8 +888,6 @@ type KBCapabilities struct {
 	Keyword bool `json:"keyword"`
 	// Wiki means the wiki feature is enabled and authored pages exist / will be generated.
 	Wiki bool `json:"wiki"`
-	// Graph means knowledge-graph extraction is enabled.
-	Graph bool `json:"graph"`
 	// FAQ means the KB is a FAQ-type KB (Q/A pairs).
 	FAQ bool `json:"faq"`
 }
@@ -940,7 +902,6 @@ func (kb *KnowledgeBase) Capabilities() KBCapabilities {
 		Vector:  kb.IsVectorEnabled(),
 		Keyword: kb.IsKeywordEnabled(),
 		Wiki:    kb.IsWikiEnabled(),
-		Graph:   false,
 		FAQ:     kb.Type == KnowledgeBaseTypeFAQ,
 	}
 }
@@ -994,13 +955,6 @@ func (kb *KnowledgeBase) IsVectorEnabled() bool {
 // IsKeywordEnabled checks if keyword (BM25) search is enabled.
 func (kb *KnowledgeBase) IsKeywordEnabled() bool {
 	return kb != nil && kb.IndexingStrategy.KeywordEnabled
-}
-
-// IsGraphEnabled checks if knowledge graph extraction is enabled.
-// Requires both the IndexingStrategy flag and a valid ExtractConfig.
-func (kb *KnowledgeBase) IsGraphEnabled() bool {
-	return kb != nil && kb.IndexingStrategy.GraphEnabled &&
-		kb.ExtractConfig != nil && kb.ExtractConfig.Enabled
 }
 
 // NeedsEmbeddingModel returns true if any enabled pipeline requires an embedding model.

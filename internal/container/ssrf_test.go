@@ -19,10 +19,6 @@ func TestMain(m *testing.M) {
 func TestValidateRuntimeVectorStoreAddressesRejectsUnsafeEndpoints(t *testing.T) {
 	tests := []types.VectorStore{
 		{EngineType: types.QdrantRetrieverEngineType, ConnectionConfig: types.ConnectionConfig{Host: "169.254.169.254", Port: 6334}},
-		{EngineType: types.MilvusRetrieverEngineType, ConnectionConfig: types.ConnectionConfig{Addr: "169.254.169.254:19530"}},
-		{EngineType: types.WeaviateRetrieverEngineType, ConnectionConfig: types.ConnectionConfig{Host: "https://example.com", GrpcAddress: "169.254.169.254:50051"}},
-		{EngineType: types.DorisRetrieverEngineType, ConnectionConfig: types.ConnectionConfig{Addr: "169.254.169.254:9030"}},
-		{EngineType: types.TencentVectorDBRetrieverEngineType, ConnectionConfig: types.ConnectionConfig{Addr: "169.254.169.254:80"}},
 	}
 	for _, store := range tests {
 		if err := validateRuntimeVectorStoreAddresses(store); err == nil {
@@ -31,13 +27,13 @@ func TestValidateRuntimeVectorStoreAddressesRejectsUnsafeEndpoints(t *testing.T)
 	}
 }
 
-func TestValidateRuntimeVectorStoreAddressesAllowsNonNetworkEngines(t *testing.T) {
+func TestValidateRuntimeVectorStoreAddressesRejectsRetiredEngines(t *testing.T) {
 	for _, engineType := range []types.RetrieverEngineType{
-		types.PostgresRetrieverEngineType,
-		types.SQLiteRetrieverEngineType,
+		types.RetrieverEngineType("postgres"),
+		types.RetrieverEngineType("sqlite"),
 	} {
-		if err := validateRuntimeVectorStoreAddresses(types.VectorStore{EngineType: engineType}); err != nil {
-			t.Fatalf("unexpected %s validation error: %v", engineType, err)
+		if err := validateRuntimeVectorStoreAddresses(types.VectorStore{EngineType: engineType}); err == nil {
+			t.Fatalf("accepted unsupported engine %s", engineType)
 		}
 	}
 }

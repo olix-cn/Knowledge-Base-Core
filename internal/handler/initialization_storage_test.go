@@ -137,20 +137,20 @@ func TestApplyKBStorageBindingExplicitRequests(t *testing.T) {
 	}{
 		{
 			name: "explicit local", request: KBModelConfigRequest{StorageProvider: "local"},
-			allowed: "local", wantProvider: "local",
+			allowed: "local", wantError: true,
 		},
 		{
-			name: "normalized provider", request: KBModelConfigRequest{StorageProvider: " COS "},
-			allowed: "cos", wantProvider: "cos",
+			name: "normalized provider", request: KBModelConfigRequest{StorageProvider: " MINIO "},
+			allowed: "minio", wantProvider: "minio",
 		},
 		{
 			name: "provider disallowed", request: KBModelConfigRequest{StorageProvider: "cos"},
 			allowed: "local", wantError: true,
 		},
 		{
-			name: "backend only", request: KBModelConfigRequest{StorageBackendID: "backend-new"}, allowed: "s3",
-			backend:      &types.StorageBackend{ID: "backend-new", Provider: "s3"},
-			wantProvider: "s3", wantBackend: "backend-new",
+			name: "backend only", request: KBModelConfigRequest{StorageBackendID: "backend-new"}, allowed: "minio",
+			backend:      &types.StorageBackend{ID: "backend-new", Provider: "minio"},
+			wantProvider: "minio", wantBackend: "backend-new",
 		},
 		{
 			name: "backend unavailable", request: KBModelConfigRequest{StorageBackendID: "backend-new"},
@@ -159,7 +159,7 @@ func TestApplyKBStorageBindingExplicitRequests(t *testing.T) {
 		},
 		{
 			name: "backend migration with files", request: KBModelConfigRequest{StorageBackendID: "backend-new"},
-			allowed: "s3", backend: &types.StorageBackend{ID: "backend-new", Provider: "s3"},
+			allowed: "minio", backend: &types.StorageBackend{ID: "backend-new", Provider: "minio"},
 			oldBackend: "backend-old", fileCount: 1, wantError: true,
 		},
 	}

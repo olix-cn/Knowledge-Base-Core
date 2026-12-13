@@ -149,12 +149,6 @@ type replaceFileChunkService struct{ interfaces.ChunkService }
 
 func (replaceFileChunkService) GetRepository() interfaces.ChunkRepository { return replaceFileChunks{} }
 
-type replaceFileGraph struct {
-	interfaces.RetrieveGraphRepository
-}
-
-func (replaceFileGraph) DelGraph(context.Context, []types.NameSpace) error { return nil }
-
 type replaceFileInspector struct {
 	fakeTaskInspector
 	events *[]string
@@ -208,7 +202,6 @@ func newReplaceFileHarness(t *testing.T) *replaceFileHarness {
 		taskInspector: &replaceFileInspector{events: &h.events},
 		chunkService:  replaceFileChunkService{},
 		chunkRepo:     replaceFileChunks{},
-		graphEngine:   replaceFileGraph{},
 	}
 	ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(7))
 	ctx = context.WithValue(ctx, types.TenantInfoContextKey, &types.Tenant{ID: 7})

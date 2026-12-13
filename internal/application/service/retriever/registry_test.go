@@ -62,12 +62,12 @@ func TestRegistry_Register(t *testing.T) {
 	reg := NewRetrieveEngineRegistry(nil, nil).(*RetrieveEngineRegistry)
 
 	t.Run("success", func(t *testing.T) {
-		err := reg.Register(newMock(types.PostgresRetrieverEngineType))
+		err := reg.Register(newMock(types.RetrieverEngineType("postgres")))
 		assert.NoError(t, err)
 	})
 
 	t.Run("duplicate engine type returns error", func(t *testing.T) {
-		err := reg.Register(newMock(types.PostgresRetrieverEngineType))
+		err := reg.Register(newMock(types.RetrieverEngineType("postgres")))
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "already registered")
 	})
@@ -75,10 +75,10 @@ func TestRegistry_Register(t *testing.T) {
 
 func TestRegistry_GetRetrieveEngineService(t *testing.T) {
 	reg := NewRetrieveEngineRegistry(nil, nil).(*RetrieveEngineRegistry)
-	_ = reg.Register(newMock(types.PostgresRetrieverEngineType))
+	_ = reg.Register(newMock(types.RetrieverEngineType("postgres")))
 
 	t.Run("found", func(t *testing.T) {
-		svc, err := reg.GetRetrieveEngineService(types.PostgresRetrieverEngineType)
+		svc, err := reg.GetRetrieveEngineService(types.RetrieverEngineType("postgres"))
 		assert.NoError(t, err)
 		assert.NotNil(t, svc)
 	})
@@ -92,8 +92,8 @@ func TestRegistry_GetRetrieveEngineService(t *testing.T) {
 
 func TestRegistry_GetAllRetrieveEngineServices(t *testing.T) {
 	reg := NewRetrieveEngineRegistry(nil, nil).(*RetrieveEngineRegistry)
-	_ = reg.Register(newMock(types.PostgresRetrieverEngineType))
-	_ = reg.Register(newMock(types.ElasticsearchRetrieverEngineType))
+	_ = reg.Register(newMock(types.RetrieverEngineType("postgres")))
+	_ = reg.Register(newMock(types.RetrieverEngineType("elasticsearch")))
 
 	t.Run("returns all byEngineType entries", func(t *testing.T) {
 		all := reg.GetAllRetrieveEngineServices()
@@ -113,23 +113,23 @@ func TestRegistry_RegisterWithStoreID(t *testing.T) {
 	reg := NewRetrieveEngineRegistry(nil, nil).(*RetrieveEngineRegistry)
 
 	t.Run("success", func(t *testing.T) {
-		reg.RegisterWithStoreID("store-1", newMock(types.PostgresRetrieverEngineType))
+		reg.RegisterWithStoreID("store-1", newMock(types.RetrieverEngineType("postgres")))
 		svc, err := reg.GetByStoreID("store-1")
 		assert.NoError(t, err)
 		assert.NotNil(t, svc)
 	})
 
 	t.Run("upsert overwrites existing", func(t *testing.T) {
-		newSvc := newMock(types.ElasticsearchRetrieverEngineType)
+		newSvc := newMock(types.RetrieverEngineType("elasticsearch"))
 		reg.RegisterWithStoreID("store-1", newSvc)
 		svc, err := reg.GetByStoreID("store-1")
 		assert.NoError(t, err)
-		assert.Equal(t, types.ElasticsearchRetrieverEngineType, svc.EngineType())
+		assert.Equal(t, types.RetrieverEngineType("elasticsearch"), svc.EngineType())
 	})
 
 	t.Run("same engine type different store IDs", func(t *testing.T) {
-		reg.RegisterWithStoreID("es-hot", newMock(types.ElasticsearchRetrieverEngineType))
-		reg.RegisterWithStoreID("es-warm", newMock(types.ElasticsearchRetrieverEngineType))
+		reg.RegisterWithStoreID("es-hot", newMock(types.RetrieverEngineType("elasticsearch")))
+		reg.RegisterWithStoreID("es-warm", newMock(types.RetrieverEngineType("elasticsearch")))
 
 		svc1, err1 := reg.GetByStoreID("es-hot")
 		svc2, err2 := reg.GetByStoreID("es-warm")
@@ -141,7 +141,7 @@ func TestRegistry_RegisterWithStoreID(t *testing.T) {
 
 func TestRegistry_GetByStoreID(t *testing.T) {
 	reg := NewRetrieveEngineRegistry(nil, nil).(*RetrieveEngineRegistry)
-	reg.RegisterWithStoreID("store-1", newMock(types.PostgresRetrieverEngineType))
+	reg.RegisterWithStoreID("store-1", newMock(types.RetrieverEngineType("postgres")))
 
 	t.Run("found", func(t *testing.T) {
 		svc, err := reg.GetByStoreID("store-1")
@@ -158,7 +158,7 @@ func TestRegistry_GetByStoreID(t *testing.T) {
 
 func TestRegistry_UnregisterByStoreID(t *testing.T) {
 	reg := NewRetrieveEngineRegistry(nil, nil).(*RetrieveEngineRegistry)
-	reg.RegisterWithStoreID("store-1", newMock(types.PostgresRetrieverEngineType))
+	reg.RegisterWithStoreID("store-1", newMock(types.RetrieverEngineType("postgres")))
 
 	t.Run("removes registered store", func(t *testing.T) {
 		reg.UnregisterByStoreID("store-1")
@@ -176,9 +176,9 @@ func TestRegistry_UnregisterByStoreID(t *testing.T) {
 func TestRegistry_DualMapIsolation(t *testing.T) {
 	reg := NewRetrieveEngineRegistry(nil, nil).(*RetrieveEngineRegistry)
 
-	_ = reg.Register(newMock(types.PostgresRetrieverEngineType))
-	reg.RegisterWithStoreID("store-pg", newMock(types.PostgresRetrieverEngineType))
-	reg.RegisterWithStoreID("store-es", newMock(types.ElasticsearchRetrieverEngineType))
+	_ = reg.Register(newMock(types.RetrieverEngineType("postgres")))
+	reg.RegisterWithStoreID("store-pg", newMock(types.RetrieverEngineType("postgres")))
+	reg.RegisterWithStoreID("store-es", newMock(types.RetrieverEngineType("elasticsearch")))
 
 	t.Run("GetAllRetrieveEngineServices returns only byEngineType", func(t *testing.T) {
 		all := reg.GetAllRetrieveEngineServices()
@@ -186,13 +186,13 @@ func TestRegistry_DualMapIsolation(t *testing.T) {
 	})
 
 	t.Run("byStoreID does not affect byEngineType lookup", func(t *testing.T) {
-		_, err := reg.GetRetrieveEngineService(types.ElasticsearchRetrieverEngineType)
+		_, err := reg.GetRetrieveEngineService(types.RetrieverEngineType("elasticsearch"))
 		assert.Error(t, err) // ES is only in byStoreID, not byEngineType
 	})
 
 	t.Run("unregister byStoreID does not affect byEngineType", func(t *testing.T) {
 		reg.UnregisterByStoreID("store-pg")
-		svc, err := reg.GetRetrieveEngineService(types.PostgresRetrieverEngineType)
+		svc, err := reg.GetRetrieveEngineService(types.RetrieverEngineType("postgres"))
 		assert.NoError(t, err)
 		assert.NotNil(t, svc)
 	})
@@ -211,7 +211,7 @@ func TestRegistry_ConcurrentAccess(t *testing.T) {
 		storeID := fmt.Sprintf("store-%d", i)
 		go func() {
 			defer wg.Done()
-			reg.RegisterWithStoreID(storeID, newMock(types.PostgresRetrieverEngineType))
+			reg.RegisterWithStoreID(storeID, newMock(types.RetrieverEngineType("postgres")))
 		}()
 		go func() {
 			defer wg.Done()

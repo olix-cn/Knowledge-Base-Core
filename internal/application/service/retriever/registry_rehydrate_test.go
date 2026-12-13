@@ -48,7 +48,7 @@ func (b *blockingFactory) build(ctx context.Context, _ types.VectorStore) (
 	b.once.Do(func() { close(b.entered) })
 	select {
 	case <-b.release:
-		return &mockEngineService{engineType: types.ElasticsearchRetrieverEngineType}, nil
+		return &mockEngineService{engineType: types.RetrieverEngineType("elasticsearch")}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -249,7 +249,7 @@ func TestGetOrLoadByStoreID_WithoutRepoOrFactoryIsPlainLookup(t *testing.T) {
 	_, err := registry.GetOrLoadByStoreID(context.Background(), 1, rehydrateStoreID)
 	require.ErrorIs(t, err, ErrVectorStoreNotFound)
 
-	registered := &mockEngineService{engineType: types.ElasticsearchRetrieverEngineType}
+	registered := &mockEngineService{engineType: types.RetrieverEngineType("elasticsearch")}
 	registry.RegisterWithStoreID(rehydrateStoreID, registered)
 	svc, err := registry.GetOrLoadByStoreID(context.Background(), 1, rehydrateStoreID)
 	require.NoError(t, err)
@@ -398,7 +398,7 @@ func TestGetOrLoadByStoreID_BuildDoesNotOverwriteAConcurrentRegistration(t *test
 	}()
 
 	<-factory.entered
-	registered := &mockEngineService{engineType: types.PostgresRetrieverEngineType}
+	registered := &mockEngineService{engineType: types.RetrieverEngineType("postgres")}
 	registry.RegisterWithStoreID(rehydrateStoreID, registered)
 	close(factory.release)
 	<-done

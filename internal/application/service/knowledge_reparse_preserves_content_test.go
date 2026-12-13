@@ -12,11 +12,11 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	sqlite_vec "github.com/asg017/sqlite-vec-go-bindings/cgo"
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -25,16 +25,92 @@ import (
 	"gorm.io/gorm"
 	"knowledge-base-core/internal/application/access"
 	"knowledge-base-core/internal/application/repository"
-	sqliteRetrieverRepo "knowledge-base-core/internal/application/repository/retriever/sqlite"
 	filesvc "knowledge-base-core/internal/application/service/file"
 	retrieverSvc "knowledge-base-core/internal/application/service/retriever"
 	"knowledge-base-core/internal/infrastructure/docparser"
 	"knowledge-base-core/internal/models/embedding"
+	"knowledge-base-core/internal/testsupport/localfiles"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
 
-var registerReparseSQLiteVec sync.Once
+// Keep a separate index so that deleting SQL chunks cannot hide a failure
+// to retire the previous version's vectors.
+type reparseIndex struct {
+	interfaces.RetrieveEngineRepository
+	mu     sync.Mutex
+	points map[string]reparsePoint
+}
+
+type reparsePoint struct {
+	types.IndexInfo
+	vector []float32
+}
+
+func (*reparseIndex) Support() []types.RetrieverType {
+	return []types.RetrieverType{types.VectorRetrieverType}
+}
+
+func (r *reparseIndex) Save(ctx context.Context, row *types.IndexInfo, params map[string]any) error {
+	return r.BatchSave(ctx, []*types.IndexInfo{row}, params)
+}
+
+func (r *reparseIndex) BatchSave(_ context.Context, rows []*types.IndexInfo, params map[string]any) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	vectors := params["embedding"].(map[string][]float32)
+	for _, row := range rows {
+		r.points[row.SourceID] = reparsePoint{*row, vectors[row.SourceID]}
+	}
+	return nil
+}
+
+func (*reparseIndex) EstimateStorageSize(_ context.Context, rows []*types.IndexInfo, _ map[string]any) int64 {
+	var size int64
+	for _, row := range rows {
+		size += int64(len(row.Content)) + 200
+	}
+	return size
+}
+
+func (r *reparseIndex) DeleteByChunkIDList(_ context.Context, ids []string, dimension int, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, point := range r.points {
+		if len(point.vector) == dimension && slices.Contains(ids, point.ChunkID) {
+			delete(r.points, key)
+		}
+	}
+	return nil
+}
+
+func (r *reparseIndex) DeleteByKnowledgeIDList(_ context.Context, ids []string, dimension int, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, point := range r.points {
+		if len(point.vector) == dimension && slices.Contains(ids, point.KnowledgeID) {
+			delete(r.points, key)
+		}
+	}
+	return nil
+}
+
+func (r *reparseIndex) Retrieve(_ context.Context, params types.RetrieveParams) ([]*types.RetrieveResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result := &types.RetrieveResult{RetrieverEngineType: types.QdrantRetrieverEngineType, RetrieverType: types.VectorRetrieverType}
+	for _, point := range r.points {
+		if len(point.vector) != len(params.Embedding) || !point.IsEnabled || !slices.Contains(params.KnowledgeBaseIDs, point.KnowledgeBaseID) {
+			continue
+		}
+		var score float64
+		for i, v := range point.vector {
+			score += float64(v * params.Embedding[i])
+		}
+		result.Results = append(result.Results, &types.IndexWithScore{ID: point.SourceID, SourceID: point.SourceID, SourceType: point.SourceType, ChunkID: point.ChunkID, KnowledgeID: point.KnowledgeID, KnowledgeBaseID: point.KnowledgeBaseID, Content: point.Content, Score: score, MatchType: types.MatchTypeEmbedding})
+	}
+	return []*types.RetrieveResult{result}, nil
+}
 
 type reparseQueueCapture struct {
 	mu    sync.Mutex
@@ -157,16 +233,6 @@ func (r *controllableDocReader) Read(_ context.Context, _ *types.ReadRequest) (*
 
 func (r *controllableDocReader) Kind() string { return "remote" }
 
-type recordingGraphRepo struct {
-	interfaces.RetrieveGraphRepository
-	deleted []types.NameSpace
-}
-
-func (g *recordingGraphRepo) DelGraph(_ context.Context, ns []types.NameSpace) error {
-	g.deleted = append(g.deleted, ns...)
-	return nil
-}
-
 type reparseLiveKBService struct {
 	interfaces.KnowledgeBaseService
 	db *gorm.DB
@@ -181,24 +247,22 @@ func (s *reparseLiveKBService) GetKnowledgeBaseByID(ctx context.Context, id stri
 }
 
 type reparseE2EHarness struct {
-	t           *testing.T
-	db          *gorm.DB
-	tenant      *types.Tenant
-	kb          *types.KnowledgeBase
-	svc         *knowledgeService
-	searchSvc   *knowledgeBaseService
-	graphSearch interfaces.GraphSearchEvidenceRepository
-	catalog     interfaces.ResourceCatalog
-	fileSvc     interfaces.FileService
-	queue       *reparseQueueCapture
-	models      *reparseModelCatalog
-	docReader   *controllableDocReader
-	graphRepo   *recordingGraphRepo
+	index     *reparseIndex
+	t         *testing.T
+	db        *gorm.DB
+	tenant    *types.Tenant
+	kb        *types.KnowledgeBase
+	svc       *knowledgeService
+	searchSvc *knowledgeBaseService
+	catalog   interfaces.ResourceCatalog
+	fileSvc   interfaces.FileService
+	queue     *reparseQueueCapture
+	models    *reparseModelCatalog
+	docReader *controllableDocReader
 }
 
 func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 	t.Helper()
-	registerReparseSQLiteVec.Do(sqlite_vec.Auto)
 
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared",
 		strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
@@ -226,7 +290,7 @@ func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 		RetrieverEngines: types.RetrieverEngines{
 			Engines: []types.RetrieverEngineParams{{
 				RetrieverType:       types.VectorRetrieverType,
-				RetrieverEngineType: types.SQLiteRetrieverEngineType,
+				RetrieverEngineType: types.QdrantRetrieverEngineType,
 			}},
 		},
 	}
@@ -247,10 +311,10 @@ func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 	chunkRepo := repository.NewChunkRepository(db)
 	tenantRepo := repository.NewTenantRepository(db)
 	catalog := NewResourceCatalog(repository.NewResourceRepository(db))
-	fileSvc := filesvc.NewResourceCatalogFileService(filesvc.NewLocalFileService(t.TempDir(), ""), catalog)
+	fileSvc := filesvc.NewResourceCatalogFileService(localfiles.NewLocalFileService(t.TempDir(), ""), catalog)
 
-	sqliteRepo := sqliteRetrieverRepo.NewSQLiteRetrieveEngineRepository(db)
-	hybridEngine := retrieverSvc.NewKVHybridRetrieveEngine(sqliteRepo, types.SQLiteRetrieverEngineType)
+	index := &reparseIndex{points: make(map[string]reparsePoint)}
+	hybridEngine := retrieverSvc.NewKVHybridRetrieveEngine(index, types.QdrantRetrieverEngineType)
 	registry := retrieverSvc.NewRetrieveEngineRegistry(nil, nil)
 	require.NoError(t, registry.Register(hybridEngine))
 
@@ -262,7 +326,6 @@ func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 	}
 	queue := &reparseQueueCapture{}
 	docReader := &controllableDocReader{}
-	graphRepo := &recordingGraphRepo{}
 	kbSvc := &reparseLiveKBService{db: db}
 	tracker := NewSpanTracker(repository.NewKnowledgeSpanRepository(db), db)
 
@@ -275,7 +338,6 @@ func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 		tenantService:   &inlineImageTenantService{},
 		modelService:    models,
 		retrieveEngine:  registry,
-		graphEngine:     graphRepo,
 		fileSvc:         fileSvc,
 		imageResolver:   docparser.NewImageResolver(),
 		resourceCatalog: catalog,
@@ -290,19 +352,18 @@ func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 		retrieveEngine: registry,
 	}
 	return &reparseE2EHarness{
-		t:           t,
-		db:          db,
-		tenant:      tenant,
-		kb:          kb,
-		svc:         svc,
-		searchSvc:   searchSvc,
-		graphSearch: repository.NewGraphSearchEvidenceRepository(db),
-		catalog:     catalog,
-		fileSvc:     fileSvc,
-		queue:       queue,
-		models:      models,
-		docReader:   docReader,
-		graphRepo:   graphRepo,
+		index:     index,
+		t:         t,
+		db:        db,
+		tenant:    tenant,
+		kb:        kb,
+		svc:       svc,
+		searchSvc: searchSvc,
+		catalog:   catalog,
+		fileSvc:   fileSvc,
+		queue:     queue,
+		models:    models,
+		docReader: docReader,
 	}
 }
 
@@ -445,9 +506,9 @@ func resourceReadable(ctx context.Context, fileSvc interfaces.FileService, ref s
 
 // TestBatchReparseKeepsIndexedContentSearchableUntilWorkerSwapsIt covers #5002
 // end-to-end through ProcessKnowledgeListReparse -> ReparseKnowledge ->
-// ProcessDocument -> SQLite vector search + Graph Search + ResourceCatalog +
+// ProcessDocument -> vector search + ResourceCatalog +
 // Tenant storage quota:
-//   - batch submission keeps chunks, vector hits, graph evidence, summary,
+//   - batch submission keeps chunks, vector hits, summary,
 //     accounted storage and extracted images live while queued;
 //   - a retryable BatchIndex error does not double-subtract StorageUsed;
 //   - a workspace already >60% full passes the quota check because the
@@ -480,7 +541,6 @@ func TestBatchReparseKeepsIndexedContentSearchableUntilWorkerSwapsIt(t *testing.
 	// Switch the KB from 4-dim to 8-dim before triggering batch reparse.
 	require.NoError(t, h.db.Model(&types.KnowledgeBase{}).Where("id = ?", h.kb.ID).
 		Update("embedding_model_id", "embed-8d").Error)
-	h.graphRepo.deleted = nil
 
 	listPayload, err := json.Marshal(types.KnowledgeListReparsePayload{
 		TenantID:        h.tenant.ID,
@@ -498,20 +558,16 @@ func TestBatchReparseKeepsIndexedContentSearchableUntilWorkerSwapsIt(t *testing.
 	var queuedDoc types.Knowledge
 	require.NoError(t, h.db.First(&queuedDoc, "id = ?", indexedDoc.ID).Error)
 	require.Equal(t, types.ParseStatusPending, queuedDoc.ParseStatus)
-	require.Equal(t, "enabled", queuedDoc.EnableStatus, "Graph Search & QA listings require enable_status=enabled while queued")
+	require.Equal(t, "enabled", queuedDoc.EnableStatus, "QA listings require enable_status=enabled while queued")
 	require.Equal(t, "embed-4d", queuedDoc.EmbeddingModelID, "row must still name the live 4-dim vectors until swapped")
 	require.Equal(t, "v1 handbook summary", queuedDoc.Description)
 	require.Equal(t, indexedDoc.StorageSize, queuedDoc.StorageSize)
-	require.Empty(t, h.graphRepo.deleted, "submission must not drop graph data")
 
 	hitsWhileQueued := h.vectorSearchWithModel("embed-4d", "alphauniquev1token")
 	require.Len(t, hitsWhileQueued, 1)
 	require.Contains(t, hitsWhileQueued[0].Content, "alphauniquev1token")
 	require.Equal(t, "v1 handbook summary", hitsWhileQueued[0].KnowledgeDescription)
 
-	graphRows, err := h.graphSearch.GetGraphSourceChunks(ctx, h.tenant.ID, h.kb.ID, []string{hitsWhileQueued[0].ID})
-	require.NoError(t, err)
-	require.Len(t, graphRows, 1, "Graph Search must keep serving live chunks while queued")
 	require.True(t, resourceReadable(ctx, h.fileSvc, keptRef))
 	require.True(t, resourceReadable(ctx, h.fileSvc, obsoleteRef))
 
@@ -560,7 +616,7 @@ func TestBatchReparseKeepsIndexedContentSearchableUntilWorkerSwapsIt(t *testing.
 // TestReparseParseFailurePreservesPreviousSearchableContent reproduces the
 // failure variant from #5002: DocReader goes down after reparse submission and
 // ProcessDocument exhausts its retries. The row records ParseStatus=failed with
-// the DocReader error, while its previous chunks, vector index, Graph Search
+// the DocReader error, while its previous chunks, vector index,
 // evidence, extracted images and accounted storage all stay live.
 func TestReparseParseFailurePreservesPreviousSearchableContent(t *testing.T) {
 	h := newReparseE2EHarness(t)
@@ -596,9 +652,6 @@ func TestReparseParseFailurePreservesPreviousSearchableContent(t *testing.T) {
 
 	hits := h.vectorSearchWithModel("embed-4d", "survivortoken5002")
 	require.Len(t, hits, 1, "document must keep answering vector searches after a failed reparse")
-	graphRows, err := h.graphSearch.GetGraphSourceChunks(ctx, h.tenant.ID, h.kb.ID, []string{hits[0].ID})
-	require.NoError(t, err)
-	require.Len(t, graphRows, 1, "document must keep answering Graph Search after a failed reparse")
 	require.True(t, resourceReadable(ctx, h.fileSvc, imageRefs[0]),
 		"extracted image from the surviving parse must still be served")
 }
@@ -699,9 +752,9 @@ func TestReplaceKnowledgeFilePublishesSourceAndChunksTogether(t *testing.T) {
 	require.Contains(t, v2Hits[0].Content, "publicv2token")
 	require.NotContains(t, v2Hits[0].Content, "secretv1token")
 	require.NotEqual(t, v1[0].ID, v2Hits[0].ID)
-	var stale int64
-	require.NoError(t, h.db.Table("lite_embeddings").Where("chunk_id = ?", v1[0].ID).Count(&stale).Error)
-	require.Zero(t, stale, "the old vector must be removed even if the new text is semantically similar")
+	for _, point := range h.index.points {
+		require.NotEqual(t, v1[0].ID, point.ChunkID, "the old vector must be removed even if the new text is semantically similar")
+	}
 	require.False(t, resourceReadable(ctx, h.fileSvc, indexedDoc.FilePath))
 	require.False(t, resourceReadable(ctx, h.fileSvc, oldRefs[0]))
 }

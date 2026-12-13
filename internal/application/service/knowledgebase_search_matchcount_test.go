@@ -52,7 +52,7 @@ func TestIterativeRetrieve_CapsSeedTopK(t *testing.T) {
 	// canned is nil, so the first iteration retrieves nothing and the loop
 	// breaks — leaving group.TopK at exactly the seed value under test.
 	empty := &fakeRetrieveEngineService{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType},
 	}
 	groups := []*storeGroup{

@@ -12,13 +12,13 @@ import (
 // Unlike the legacy map-based endpoint, this shape also fits the operation catalog.
 type FAQBatchPatchRequest struct {
 	// Explicit FAQ entry seq_ids from faq.list_entries. At most 20 per call.
-	EntryIDs []int64 `json:"entry_ids"                binding:"required,min=1,max=20" extensions:"x-agent,x-agent-maximum=20"`
+	EntryIDs []int64 `json:"entry_ids"                binding:"required,min=1,max=20"`
 	// Whether these entries can be retrieved; omitted keeps the current state.
-	IsEnabled *bool `json:"is_enabled,omitempty"                                     extensions:"x-agent"`
+	IsEnabled *bool `json:"is_enabled,omitempty"                                    `
 	// Whether these entries are recommended; omitted keeps the current state.
-	IsRecommended *bool `json:"is_recommended,omitempty"                                 extensions:"x-agent"`
+	IsRecommended *bool `json:"is_recommended,omitempty"                                `
 	// Tag seq_id from knowledge_base.list_tags; 0 clears tags, omitted keeps them.
-	TagID *int64 `json:"tag_id,omitempty"                                         extensions:"x-agent=tag_seq_id"         minimum:"0"`
+	TagID *int64 `json:"tag_id,omitempty"                                                 minimum:"0"`
 }
 
 func (req FAQBatchPatchRequest) updatePlan() (*types.FAQEntryFieldsBatchUpdate, error) {
@@ -60,8 +60,7 @@ func (req FAQBatchPatchRequest) updatePlan() (*types.FAQEntryFieldsBatchUpdate, 
 // @Failure 400 {object} errors.AppError
 // @Security Bearer
 // @Security ApiKeyAuth
-// @x-agent {"id":"faq.batch_update","risk":"write","target":"knowledge_base.get","label":"name","items":{"param":"entry_ids","target":"faq.get_entry","as":"entry_id","label":"standard_question"}}
-// @x-agent-hint "Set is_enabled, is_recommended or tag_seq_id for 1-20 explicit FAQ entry seq_ids; at least one field is required. Omitted fields and all questions/answers stay unchanged. tag_seq_id comes from knowledge_base.list_tags (tag_seq_id); 0 removes the tag. Select entries with faq.list_entries first; for a whole tag or knowledge base paginate the list and process batches of up to 20. Confirmation lists every question."
+
 // @Router /knowledge-bases/{id}/faq/entries [patch]
 func (h *FAQHandler) PatchEntriesBatch(c *gin.Context) {
 	var req FAQBatchPatchRequest

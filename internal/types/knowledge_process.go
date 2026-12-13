@@ -10,7 +10,6 @@ type KnowledgeProcessOverrides struct {
 	VLMConfig                *VLMConfig                `json:"vlm_config,omitempty"`
 	ASRConfig                *ASRConfig                `json:"asr_config,omitempty"`
 	QuestionGenerationConfig *QuestionGenerationConfig `json:"question_generation_config,omitempty"`
-	GraphEnabled             *bool                     `json:"graph_enabled,omitempty"`
 	// ImageAttrsEnabled overrides the knowledge base's attribute-observed image
 	// pipeline switch for this one document. nil keeps the knowledge base's
 	// setting.
@@ -29,8 +28,7 @@ type KnowledgeProcessOverrides struct {
 	// ImageActions overrides rows of the attribute->work table for this document
 	// (merged per action key on top of the knowledge base's table).
 	// nil keeps the knowledge base's setting.
-	ImageActions  *ImageActionsConfig `json:"image_actions,omitempty"`
-	ExtractConfig *ExtractConfig      `json:"extract_config,omitempty"`
+	ImageActions *ImageActionsConfig `json:"image_actions,omitempty"`
 	// ParserEngineOverrides passes key-value configuration to docreader parsers
 	// (e.g. pdf_force_scanned=true). Merged with workspace-level overrides in the
 	// parse pipeline; per-upload values take priority on conflict.
@@ -41,7 +39,7 @@ type KnowledgeProcessOverrides struct {
 type ChunkingConfigOverride struct {
 	ChunkingConfig
 	// TokenLimit inherits the knowledge base budget when nil and disables it when zero.
-	TokenLimit *int `json:"token_limit,omitempty" minimum:"0" maximum:"100000" extensions:"x-agent"`
+	TokenLimit *int `json:"token_limit,omitempty" minimum:"0" maximum:"100000"`
 }
 
 // EffectiveProcessConfig is the merged view used by the parse pipeline.
@@ -52,7 +50,6 @@ type EffectiveProcessConfig struct {
 	VLMConfig                VLMConfig
 	ASRConfig                ASRConfig
 	QuestionGenerationConfig QuestionGenerationConfig
-	GraphEnabled             bool
 	ImageAttrsEnabled        bool
 	ImageVectorEnabled       bool
 	ImageActions             ImageActionsConfig
@@ -63,5 +60,4 @@ type EffectiveProcessConfig struct {
 	// copy of them above: a run reads this map for them, and the trace echoes
 	// the same map, so what ran and what was recorded cannot disagree.
 	ImagePipelineParams map[string]any
-	ExtractConfig       ExtractConfig
 }

@@ -442,10 +442,6 @@ func (r *knowledgeRepository) CheckKnowledgeExists(
 
 	switch params.Type {
 	case "file":
-		if params.DataSourceID != "" && params.ExternalID != "" {
-			query = query.Where("metadata->>'datasource_id' = ? AND metadata->>'external_id' = ?",
-				params.DataSourceID, params.ExternalID)
-		}
 		// File content is only a duplicate within the same file type. This keeps
 		// same-content documents with distinct formats (for example, .md and
 		// .txt) available as separate knowledge items.
@@ -958,103 +954,6 @@ func (r *knowledgeRepository) CountKnowledgeByStatus(
 // If keyword is empty, returns recent files
 // Only returns documents from document-type knowledge bases (excludes FAQ)
 // Returns (results, hasMore, error)
-// FindByMetadataKey finds a knowledge item by a key-value pair in the metadata JSON column.
-// Uses Postgres jsonb operator: metadata->>'key' = 'value'.
-func (r *knowledgeRepository) FindByMetadataKey(
-	ctx context.Context,
-	tenantID uint64,
-	kbID string,
-	key string,
-	value string,
-) (*types.Knowledge, error) {
-	var knowledge types.Knowledge
-	err := r.db.WithContext(ctx).
-		Where("tenant_id = ? AND knowledge_base_id = ? AND deleted_at IS NULL", tenantID, kbID).
-		Where("metadata->>? = ?", key, value).
-		First(&knowledge).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &knowledge, nil
-}
-
-// FindByMetadataKeyPrefix finds knowledge items whose metadata[key] starts with
-// the given prefix. Used to sweep an external node's attachment sub-items on re-sync.
-func (r *knowledgeRepository) FindByMetadataKeyPrefix(
-	ctx context.Context,
-	tenantID uint64,
-	kbID string,
-	key string,
-	prefix string,
-) ([]*types.Knowledge, error) {
-	escaped := escapeLikeKeyword(prefix)
-	var items []*types.Knowledge
-	// The JSON key is embedded as a SQL literal (metadata->>'external_id'), NOT a
-	// bind parameter. PostgreSQL only uses the expression index
-	// idx_knowledges_kb_metadata_external_id (built on the literal expression
-	// (metadata->>'external_id')) when that exact expression appears in the query;
-	// a bound metadata->>$1 is a structurally different expression the planner
-	// cannot match, so it would silently fall back to a heap scan. key is an
-	// internal, caller-supplied field name (always "external_id"); single-quotes
-	// are doubled defensively so the literal is always well-formed.
-	//
-	// The prefix pattern stays a bind parameter: an unnamed prepared statement is
-	// custom-planned with the actual value, so LIKE 'prefix%' still extracts the
-	// prefix and drives the index. The explicit ESCAPE '\' keeps backslash-escaped
-	// wildcards (e.g. \_) literal on both PostgreSQL and SQLite.
-	keyExpr := "metadata->>'" + strings.ReplaceAll(key, "'", "''") + "'"
-	err := r.db.WithContext(ctx).
-		Where("tenant_id = ? AND knowledge_base_id = ? AND deleted_at IS NULL", tenantID, kbID).
-		Where(keyExpr+" LIKE ? ESCAPE ?", escaped+"%", `\`).
-		Find(&items).Error
-	if err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-// FindByDataSourceExternalID locates a synced knowledge item without allowing
-// identical external IDs from two data sources to collide in one knowledge base.
-func (r *knowledgeRepository) FindByDataSourceExternalID(
-	ctx context.Context,
-	tenantID uint64,
-	kbID, dataSourceID, externalID string,
-) (*types.Knowledge, error) {
-	var knowledge types.Knowledge
-	err := r.db.WithContext(ctx).
-		Where("tenant_id = ? AND knowledge_base_id = ? AND deleted_at IS NULL", tenantID, kbID).
-		Where("metadata->>'datasource_id' = ? AND metadata->>'external_id' = ?", dataSourceID, externalID).
-		First(&knowledge).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &knowledge, nil
-}
-
-// HardDeleteKnowledge physically removes a knowledge row. Call it AFTER
-// DeleteKnowledge's soft-delete cascade so sync-internal deletions never
-// become tombstones that block a later re-sync of the same external item.
-func (r *knowledgeRepository) HardDeleteKnowledge(ctx context.Context, tenantID uint64, id string) error {
-	return r.db.Unscoped().WithContext(ctx).
-		Where("tenant_id = ? AND id = ?", tenantID, id).
-		Delete(&types.Knowledge{}).Error
-}
-
-// HardDeleteKnowledgeList is the batch counterpart of HardDeleteKnowledge.
-func (r *knowledgeRepository) HardDeleteKnowledgeList(ctx context.Context, tenantID uint64, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	return r.db.Unscoped().WithContext(ctx).
-		Where("tenant_id = ? AND id IN ?", tenantID, ids).
-		Delete(&types.Knowledge{}).Error
-}
 
 func (r *knowledgeRepository) SearchKnowledge(
 	ctx context.Context,

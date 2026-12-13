@@ -103,12 +103,12 @@ func TestCompositeRetrieveStaysSilentWhenResultSetsAreComplete(t *testing.T) {
 func TestCompositeRetrieveKeepsVectorResultsWhenKeywordSearchFails(t *testing.T) {
 	cause := errors.New("postgres BM25 index is inconsistent")
 	engine := &cannedEngine{
-		engineType: types.PostgresRetrieverEngineType,
+		engineType: types.RetrieverEngineType("postgres"),
 		support:    []types.RetrieverType{types.VectorRetrieverType, types.KeywordsRetrieverType},
 		results: map[types.RetrieverType][]*types.RetrieveResult{
 			types.VectorRetrieverType: {{
 				Results:             []*types.IndexWithScore{{ChunkID: "vector-1", Score: 0.9}},
-				RetrieverEngineType: types.PostgresRetrieverEngineType,
+				RetrieverEngineType: types.RetrieverEngineType("postgres"),
 				RetrieverType:       types.VectorRetrieverType,
 			}},
 		},

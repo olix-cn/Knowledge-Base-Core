@@ -4,10 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"knowledge-base-core/internal/types"
@@ -24,7 +21,7 @@ func ResolveImageURLForLLM(imageURL string) string {
 		return imageURL
 	}
 	if isApplicationStoredImage(imageURL) {
-		data := readLocalStorageBytes(imageURL)
+		data := readStoredImage(imageURL)
 		if data != nil {
 			mime := http.DetectContentType(data)
 			return fmt.Sprintf("data:%s;base64,%s", mime, base64.StdEncoding.EncodeToString(data))
@@ -47,7 +44,7 @@ func ResolveImageURLForOllama(imageURL string) []byte {
 		return decoded
 	}
 	if isApplicationStoredImage(imageURL) {
-		return readLocalStorageBytes(imageURL)
+		return readStoredImage(imageURL)
 	}
 	return nil
 }
@@ -66,31 +63,15 @@ func isApplicationStoredImage(imageURL string) bool {
 // LocalImageResolver resolves a resource:// or provider storage URL to bytes
 // using the owning tenant's storage config. The application layer sets it at
 // startup.
-// Stored local:// URLs are relative to the storage base dir and do NOT encode
-// the tenant's configured PathPrefix, so a plain env-based join would miss the
-// prefix. When nil (e.g. in tests), callers fall back to the env-based
-// LOCAL_STORAGE_BASE_DIR resolution below.
 var LocalImageResolver func(storageURL string) ([]byte, bool)
 
-// readLocalStorageBytes resolves a local:// storage path to disk bytes.
-func readLocalStorageBytes(storagePath string) []byte {
+func readStoredImage(storagePath string) []byte {
 	if LocalImageResolver != nil {
 		if data, ok := LocalImageResolver(storagePath); ok {
 			return data
 		}
 	}
-	relPath := strings.TrimPrefix(storagePath, "local://")
-	baseDir := os.Getenv("LOCAL_STORAGE_BASE_DIR")
-	if baseDir == "" {
-		baseDir = "/data/files"
-	}
-	localPath := filepath.Join(baseDir, filepath.FromSlash(relPath))
-	data, err := os.ReadFile(localPath)
-	if err != nil {
-		log.Printf("[image-resolve] failed to read local file %s: %v", localPath, err)
-		return nil
-	}
-	return data
+	return nil
 }
 
 // IsMultimodalNotSupportedError checks if an error indicates the model does not

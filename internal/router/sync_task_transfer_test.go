@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"knowledge-base-core/internal/testsupport/localfiles"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 	"gorm.io/gorm"
 	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/application/service"
-	filesvc "knowledge-base-core/internal/application/service/file"
 	"knowledge-base-core/internal/config"
 	"knowledge-base-core/internal/handler"
 	"knowledge-base-core/internal/middleware"
@@ -65,14 +65,14 @@ func newLiteTransferHarness(t *testing.T) *liteTransferHarness {
 	chunkRepository := repository.NewChunkRepository(db)
 	tagRepository := repository.NewKnowledgeTagRepository(db)
 	tenantRepository := repository.NewTenantRepository(db)
-	localFiles := filesvc.NewLocalFileService(t.TempDir(), "")
+	localFiles := localfiles.NewLocalFileService(t.TempDir(), "")
 
 	syncExec := NewSyncTaskExecutor()
 	kbService := service.NewKnowledgeBaseService(
 		kbRepository, kgRepository, chunkRepository,
 		nil, nil, nil, nil,
 		tenantRepository, localFiles, nil,
-		syncExec, nil, nil, nil, nil, nil, nil, nil, nil,
+		syncExec, nil, nil, nil, nil, nil,
 	)
 	chunkSvc := service.NewChunkService(chunkRepository, kgRepository, kbRepository, nil, nil, nil, syncExec, nil)
 	// Lite / Desktop mode: redisClient is nil, tasks execute via SyncTaskExecutor.
@@ -89,7 +89,7 @@ func newLiteTransferHarness(t *testing.T) *liteTransferHarness {
 	syncExec.RegisterHandler(types.TypeKnowledgeMove, kgService.ProcessKnowledgeMove)
 
 	kbHandler := handler.NewCoreKnowledgeBaseHandler(
-		cfg, kbService, kgService, syncExec, nil, localFiles, nil, nil,
+		cfg, kbService, kgService, syncExec, nil, localFiles, nil, nil, nil, nil,
 	)
 	kgHandler := handler.NewKnowledgeHandler(
 		cfg, kgService, kbService, nil, nil, chunkSvc, nil, nil, syncExec, nil, nil,

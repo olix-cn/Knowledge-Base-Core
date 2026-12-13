@@ -23,8 +23,7 @@ const (
 	BuiltinDeepResearcherID = "builtin-deep-researcher"
 	// BuiltinDataAnalystID is the ID for the built-in data analyst agent
 	BuiltinDataAnalystID = "builtin-data-analyst"
-	// BuiltinKnowledgeGraphExpertID is the ID for the built-in knowledge graph expert agent
-	BuiltinKnowledgeGraphExpertID = "builtin-knowledge-graph-expert"
+
 	// BuiltinDocumentAssistantID is the ID for the built-in document assistant agent
 	BuiltinDocumentAssistantID = "builtin-document-assistant"
 	// BuiltinWikiResearcherID is the ID for the built-in wiki researcher agent
@@ -104,32 +103,32 @@ type CustomAgent struct {
 	// Unique identifier of the agent (composite primary key with TenantID)
 	// For built-in agents, this is 'builtin-quick-answer' or 'builtin-smart-reasoning'
 	// For custom agents, this is a UUID
-	ID string `yaml:"id" json:"id" gorm:"type:varchar(36);primaryKey" extensions:"x-agent=agent_id"`
+	ID string `yaml:"id" json:"id" gorm:"type:varchar(36);primaryKey"`
 	// Name of the agent
-	Name string `yaml:"name" json:"name" gorm:"type:varchar(255);not null" extensions:"x-agent"`
+	Name string `yaml:"name" json:"name" gorm:"type:varchar(255);not null"`
 	// Description of the agent
-	Description string `yaml:"description" json:"description" gorm:"type:text" extensions:"x-agent"`
+	Description string `yaml:"description" json:"description" gorm:"type:text"`
 	// Avatar/Icon of the agent (emoji or icon name)
 	Avatar string `yaml:"avatar" json:"avatar" gorm:"type:varchar(64)"`
 	// Whether this is a built-in agent (normal mode / agent mode)
-	IsBuiltin bool `yaml:"is_builtin" json:"is_builtin" gorm:"default:false" extensions:"x-agent"`
+	IsBuiltin bool `yaml:"is_builtin" json:"is_builtin" gorm:"default:false"`
 	// Tenant ID (composite primary key with ID)
 	TenantID uint64 `yaml:"tenant_id" json:"tenant_id" gorm:"primaryKey"`
 	// Created by user ID
 	CreatedBy string `yaml:"created_by" json:"created_by" gorm:"type:varchar(36)"`
 
 	// Agent configuration
-	Config CustomAgentConfig `yaml:"config" json:"config" gorm:"type:json" extensions:"x-agent"`
+	Config CustomAgentConfig `yaml:"config" json:"config" gorm:"type:json"`
 
 	// Timestamps
 	CreatedAt time.Time      `yaml:"created_at" json:"created_at"`
-	UpdatedAt time.Time      `yaml:"updated_at" json:"updated_at" extensions:"x-agent"`
+	UpdatedAt time.Time      `yaml:"updated_at" json:"updated_at"`
 	DeletedAt gorm.DeletedAt `yaml:"deleted_at" json:"deleted_at" gorm:"index"`
 
 	// CreatorName 由 list handler 在返回前批量回填，作用同 KnowledgeBase.CreatorName：
 	// 让前端列表卡片区分「我创建」与「同空间其他成员创建」。不落库，内建 agent / 老数据
 	// 仍可能为空。
-	CreatorName string `yaml:"-" json:"creator_name,omitempty" gorm:"-" extensions:"x-agent"`
+	CreatorName string `yaml:"-" json:"creator_name,omitempty" gorm:"-"`
 }
 
 // maxAgentAvatarLength mirrors the custom_agents.avatar column limit
@@ -160,15 +159,15 @@ func (a *CustomAgent) ValidateAvatar() error {
 type CustomAgentConfig struct {
 	// ===== Basic Settings =====
 	// Agent mode: "quick-answer" for RAG mode, "smart-reasoning" for ReAct agent mode
-	AgentMode string `yaml:"agent_mode" json:"agent_mode" extensions:"x-agent"`
+	AgentMode string `yaml:"agent_mode" json:"agent_mode"`
 	// AgentType is a preset category under smart-reasoning mode that pre-fills
 	// system prompt, allowed tools and recommended KB compatibility.
 	// Valid values: "rag-qa", "wiki-qa", "hybrid-rag-wiki", "custom".
 	// Empty / unknown values are treated as "custom" (no preset applied).
 	// Ignored for quick-answer mode.
-	AgentType string `yaml:"agent_type" json:"agent_type,omitempty" extensions:"x-agent"`
+	AgentType string `yaml:"agent_type" json:"agent_type,omitempty"`
 	// System prompt for the agent (unified prompt, uses web_search_status placeholder for dynamic behavior)
-	SystemPrompt string `yaml:"system_prompt" json:"system_prompt" extensions:"x-agent,x-agent-detail,x-agent-max-runes=8000"`
+	SystemPrompt string `yaml:"system_prompt" json:"system_prompt"`
 	// SystemPromptID references a template ID in prompt_templates/ YAML files.
 	// If set and SystemPrompt is empty, the template content is resolved at request time for saved agents.
 	SystemPromptID string `yaml:"system_prompt_id" json:"system_prompt_id,omitempty"`
@@ -180,9 +179,9 @@ type CustomAgentConfig struct {
 
 	// ===== Model Settings =====
 	// Model ID to use for conversations
-	ModelID string `yaml:"model_id" json:"model_id" extensions:"x-agent"`
+	ModelID string `yaml:"model_id" json:"model_id"`
 	// ReRank model ID for retrieval
-	RerankModelID string `yaml:"rerank_model_id" json:"rerank_model_id" extensions:"x-agent"`
+	RerankModelID string `yaml:"rerank_model_id" json:"rerank_model_id"`
 	// Temperature for LLM (0-1)
 	Temperature float64 `yaml:"temperature" json:"temperature"`
 	// Maximum completion tokens. Quick-answer uses this for the RAG answer.
@@ -207,13 +206,13 @@ type CustomAgentConfig struct {
 	// Timeout for a single LLM call in seconds (0 = use global default)
 	LLMCallTimeout int `yaml:"llm_call_timeout" json:"llm_call_timeout,omitempty"`
 	// Allowed tools (only for agent type)
-	AllowedTools []string `yaml:"allowed_tools" json:"allowed_tools" extensions:"x-agent,x-agent-detail"`
+	AllowedTools []string `yaml:"allowed_tools" json:"allowed_tools"`
 
 	// ===== Knowledge Base Settings =====
 	// Knowledge base selection mode: "all" = all KBs, "selected" = specific KBs, "none" = no KB
-	KBSelectionMode string `yaml:"kb_selection_mode" json:"kb_selection_mode" extensions:"x-agent"`
+	KBSelectionMode string `yaml:"kb_selection_mode" json:"kb_selection_mode"`
 	// Associated knowledge base IDs (only used when KBSelectionMode is "selected")
-	KnowledgeBases []string `yaml:"knowledge_bases" json:"knowledge_bases" extensions:"x-agent=knowledge_base_ids"`
+	KnowledgeBases []string `yaml:"knowledge_bases" json:"knowledge_bases"`
 	// Whether to retrieve knowledge base only when explicitly mentioned with @ (default: false)
 	// When true, knowledge base retrieval only happens if user explicitly mentions KB/files with @
 	// When false, knowledge base retrieval happens according to KBSelectionMode
@@ -280,12 +279,12 @@ type CustomAgentConfig struct {
 
 	// ===== Web Search Settings =====
 	// Whether web search is enabled
-	WebSearchEnabled bool `yaml:"web_search_enabled" json:"web_search_enabled" extensions:"x-agent,x-agent-detail"`
+	WebSearchEnabled bool `yaml:"web_search_enabled" json:"web_search_enabled"`
 	// Maximum web search results
 	WebSearchMaxResults int `yaml:"web_search_max_results" json:"web_search_max_results"`
 	// WebSearchProviderID references a specific WebSearchProviderEntity.
 	// If empty, the workspace's default provider (is_default=true) is used.
-	WebSearchProviderID string `yaml:"web_search_provider_id" json:"web_search_provider_id,omitempty" extensions:"x-agent,x-agent-detail,x-agent-response"`
+	WebSearchProviderID string `yaml:"web_search_provider_id" json:"web_search_provider_id,omitempty"`
 	// Whether to auto-fetch full page content for reranked web search results
 	WebFetchEnabled bool `yaml:"web_fetch_enabled" json:"web_fetch_enabled"`
 	// Max number of pages to fetch after rerank (default: 3)
@@ -293,7 +292,7 @@ type CustomAgentConfig struct {
 
 	// ===== Multi-turn Conversation Settings =====
 	// Whether multi-turn conversation is enabled
-	MultiTurnEnabled bool `yaml:"multi_turn_enabled" json:"multi_turn_enabled" extensions:"x-agent,x-agent-detail"`
+	MultiTurnEnabled bool `yaml:"multi_turn_enabled" json:"multi_turn_enabled"`
 	// Number of history turns to keep in context. Quick-answer only; smart-reasoning sizes history by context window
 	HistoryTurns int `yaml:"history_turns" json:"history_turns"`
 	// Whether this agent may read the user's long-term memory. Nil inherits
@@ -688,7 +687,6 @@ var builtinAgentIDsOrdered = []string{
 	BuiltinWikiResearcherID,
 	BuiltinDeepResearcherID,
 	BuiltinDataAnalystID,
-	BuiltinKnowledgeGraphExpertID,
 	BuiltinDocumentAssistantID,
 }
 

@@ -69,7 +69,6 @@ func newQuotaTestService(
 		chunkRepo:      chunks,
 		modelService:   parentChildModelService{embedder: parentChildEmbedder{}},
 		retrieveEngine: parentChildRetrieveRegistry{engine: engine},
-		graphEngine:    parentChildGraphRepo{},
 		tenantRepo:     tenantRepo,
 		task:           parentChildTaskEnqueuer{},
 		spanTracker:    tracker,
@@ -110,7 +109,7 @@ func TestProcessChunksDeletesChunksWhenStorageQuotaCheckFails(t *testing.T) {
 				RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{
 					{
 						RetrieverType:       types.VectorRetrieverType,
-						RetrieverEngineType: types.PostgresRetrieverEngineType,
+						RetrieverEngineType: types.RetrieverEngineType("postgres"),
 					},
 				}},
 			}
@@ -174,7 +173,7 @@ func TestProcessChunksClosesEmbeddingSpanWhenStorageQuotaCheckFails(t *testing.T
 				RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{
 					{
 						RetrieverType:       types.VectorRetrieverType,
-						RetrieverEngineType: types.PostgresRetrieverEngineType,
+						RetrieverEngineType: types.RetrieverEngineType("postgres"),
 					},
 				}},
 			}

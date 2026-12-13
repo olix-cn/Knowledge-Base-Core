@@ -43,7 +43,6 @@ func TestKnowledgePostProcessOptionalSummary(t *testing.T) {
 		name         string
 		summary      *bool
 		question     bool
-		graph        bool
 		wiki         bool
 		autoGenerate *bool
 		wantTasks    []string
@@ -60,11 +59,6 @@ func TestKnowledgePostProcessOptionalSummary(t *testing.T) {
 			summary:   processConfigBoolPtr(false),
 			question:  true,
 			wantTasks: []string{types.TypeQuestionGeneration},
-		},
-		{
-			name:    "legacy graph setting schedules no work",
-			summary: processConfigBoolPtr(false),
-			graph:   true,
 		},
 		{
 			name:      "disabled preserves wiki generation",
@@ -95,11 +89,10 @@ func TestKnowledgePostProcessOptionalSummary(t *testing.T) {
 			kb := &types.KnowledgeBase{
 				ID: "kb", TenantID: 7,
 				IndexingStrategy: types.IndexingStrategy{
-					VectorEnabled: true, GraphEnabled: tt.graph, WikiEnabled: tt.wiki,
+					VectorEnabled: true, WikiEnabled: tt.wiki,
 				},
 				WikiConfig:               &types.WikiConfig{AutoGenerate: tt.autoGenerate},
 				QuestionGenerationConfig: &types.QuestionGenerationConfig{Enabled: tt.question},
-				ExtractConfig:            &types.ExtractConfig{Enabled: tt.graph},
 			}
 			service := &KnowledgePostProcessService{
 				knowledgeRepo: repo,

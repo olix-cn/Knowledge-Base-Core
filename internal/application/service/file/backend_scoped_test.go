@@ -1,8 +1,10 @@
-package file
+package file_test
 
 import (
 	"context"
 	"io"
+	"knowledge-base-core/internal/application/service/file"
+	"knowledge-base-core/internal/testsupport/localfiles"
 	"net/url"
 	"testing"
 
@@ -13,8 +15,8 @@ import (
 func TestBackendScopedLocalURLRetainsBackendID(t *testing.T) {
 	t.Setenv("SYSTEM_SIGNING_KEY", "")
 	t.Setenv("SYSTEM_AES_KEY", "0123456789abcdef0123456789abcdef")
-	inner := NewLocalFileService(t.TempDir(), "https://knowledge-base-core.example.com/base")
-	svc := NewBackendScopedFileService("backend-local-a", inner)
+	inner := localfiles.NewLocalFileService(t.TempDir(), "https://knowledge-base-core.example.com/base")
+	svc := file.NewBackendScopedFileService("backend-local-a", inner)
 
 	path, err := svc.SaveBytes(context.Background(), []byte("hello"), 7, "exports/image.txt", false)
 	require.NoError(t, err)

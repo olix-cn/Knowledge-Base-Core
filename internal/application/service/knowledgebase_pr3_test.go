@@ -466,25 +466,18 @@ func TestDuplicateKnowledgeBase_CreatesSettingsOnlyDuplicate(t *testing.T) {
 				Engine:    "docreader",
 			}},
 		},
-		ImageProcessingConfig: types.ImageProcessingConfig{ModelID: "vlm-image"},
-		EmbeddingModelID:      "embed-1",
-		SummaryModelID:        "summary-1",
-		VLMConfig:             types.VLMConfig{Enabled: true, ModelID: "vlm-1"},
-		ASRConfig:             types.ASRConfig{Enabled: true, ModelID: "asr-1", Language: "zh"},
-		StorageProviderConfig: &types.StorageProviderConfig{Provider: "local"},
-		ExtractConfig: &types.ExtractConfig{
-			Enabled: true,
-			Text:    "extract entities",
-			Tags:    []string{"product"},
-			Nodes:   []*types.GraphNode{{Name: "Product"}},
-		},
+		ImageProcessingConfig:    types.ImageProcessingConfig{ModelID: "vlm-image"},
+		EmbeddingModelID:         "embed-1",
+		SummaryModelID:           "summary-1",
+		VLMConfig:                types.VLMConfig{Enabled: true, ModelID: "vlm-1"},
+		ASRConfig:                types.ASRConfig{Enabled: true, ModelID: "asr-1", Language: "zh"},
+		StorageProviderConfig:    &types.StorageProviderConfig{Provider: "local"},
 		QuestionGenerationConfig: &types.QuestionGenerationConfig{Enabled: true, QuestionCount: 5},
 		WikiConfig:               &types.WikiConfig{SynthesisModelID: "wiki-llm", MaxPagesPerIngest: 12},
 		IndexingStrategy: types.IndexingStrategy{
 			VectorEnabled:  true,
 			KeywordEnabled: true,
 			WikiEnabled:    true,
-			GraphEnabled:   true,
 		},
 		KnowledgeCount:  9,
 		ChunkCount:      27,
@@ -513,8 +506,6 @@ func TestDuplicateKnowledgeBase_CreatesSettingsOnlyDuplicate(t *testing.T) {
 	assert.Equal(t, source.ASRConfig, target.ASRConfig)
 	require.NotNil(t, target.StorageProviderConfig)
 	assert.Equal(t, "local", target.StorageProviderConfig.Provider)
-	require.NotNil(t, target.ExtractConfig)
-	assert.Equal(t, source.ExtractConfig.Text, target.ExtractConfig.Text)
 	require.NotNil(t, target.QuestionGenerationConfig)
 	assert.Equal(t, 5, target.QuestionGenerationConfig.QuestionCount)
 	require.NotNil(t, target.WikiConfig)

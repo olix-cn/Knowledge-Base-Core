@@ -260,10 +260,6 @@ func apiKeyManageModels(base middleware.APIKeyRoutePolicy) middleware.APIKeyRout
 	return base.WithCapability(types.APIKeyCapabilityManageModels)
 }
 
-func apiKeyManageDataSources(base middleware.APIKeyRoutePolicy) middleware.APIKeyRoutePolicy {
-	return base.WithCapability(types.APIKeyCapabilityManageDataSources)
-}
-
 func apiKeyManageVectorStores(base middleware.APIKeyRoutePolicy) middleware.APIKeyRoutePolicy {
 	return base.WithCapability(types.APIKeyCapabilityManageVectorStores)
 }

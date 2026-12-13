@@ -131,48 +131,48 @@ type VideoInfo struct {
 // Chunks can be independently embedded as vectors and retrieved, supporting precise content localization
 type Chunk struct {
 	// Unique identifier of the chunk, using UUID format
-	ID string `json:"id"                       gorm:"type:varchar(36);primaryKey" extensions:"x-agent=chunk_id"`
+	ID string `json:"id"                       gorm:"type:varchar(36);primaryKey"`
 	// SeqID is an auto-increment integer ID for external API usage (FAQ entries)
 	SeqID int64 `json:"seq_id"                   gorm:"type:bigint;uniqueIndex;autoIncrement"`
 	// Tenant ID, used for multi-tenant isolation
 	TenantID uint64 `json:"tenant_id"`
 	// ID of the parent knowledge, associated with the Knowledge model
-	KnowledgeID string `json:"knowledge_id" extensions:"x-agent"`
+	KnowledgeID string `json:"knowledge_id"`
 	// ID of the knowledge base, for quick location
-	KnowledgeBaseID string `json:"knowledge_base_id" extensions:"x-agent"`
+	KnowledgeBaseID string `json:"knowledge_base_id"`
 	// Optional tag ID for categorization within a knowledge base (used for FAQ)
 	TagID string `json:"tag_id"                   gorm:"type:varchar(36);index"`
 	// Actual text content of the chunk
-	Content string `json:"content" extensions:"x-agent"`
+	Content string `json:"content"`
 	// SourceContent is the immutable parser output. Legacy rows are lazily
 	// backfilled from Content on the first manual edit.
 	SourceContent string `json:"-"`
 	// ContentRevision is incremented for every user edit or rollback.
-	ContentRevision int `json:"content_revision" gorm:"not null;default:0" extensions:"x-agent"`
+	ContentRevision int `json:"content_revision" gorm:"not null;default:0"`
 	// IndexStatus reports whether the current content is reflected in the
 	// retrieval stores: ready | processing | failed.
-	IndexStatus string `json:"index_status" gorm:"type:varchar(16);not null;default:'ready'" extensions:"x-agent"`
+	IndexStatus string `json:"index_status" gorm:"type:varchar(16);not null;default:'ready'"`
 	// LastEditorID records the actor that produced the current revision.
 	LastEditorID string `json:"last_editor_id" gorm:"type:varchar(64);not null;default:''"`
 	// Index position of the chunk in the original document
-	ChunkIndex int `json:"chunk_index" extensions:"x-agent"`
+	ChunkIndex int `json:"chunk_index"`
 	// Whether the chunk is enabled, can be used to temporarily disable certain chunks
-	IsEnabled bool `json:"is_enabled"               gorm:"default:true" extensions:"x-agent"`
+	IsEnabled bool `json:"is_enabled"               gorm:"default:true"`
 	// Flags 存储多个布尔状态的位标志（如推荐状态等）
 	// 默认值为 ChunkFlagRecommended (1)，表示默认可推荐
 	Flags ChunkFlags `json:"flags"                    gorm:"default:1"`
 	// Status of the chunk
 	Status int `json:"status"                   gorm:"default:0"`
 	// Starting character position in the original text
-	StartAt int `json:"start_at" extensions:"x-agent"`
+	StartAt int `json:"start_at"`
 	// Ending character position in the original text
-	EndAt int `json:"end_at" extensions:"x-agent"`
+	EndAt int `json:"end_at"`
 	// Previous chunk ID
 	PreChunkID string `json:"pre_chunk_id"`
 	// Next chunk ID
 	NextChunkID string `json:"next_chunk_id"`
 	// Chunk 类型，用于区分不同类型的 Chunk
-	ChunkType ChunkType `json:"chunk_type"               gorm:"type:varchar(20);default:'text'" extensions:"x-agent"`
+	ChunkType ChunkType `json:"chunk_type"               gorm:"type:varchar(20);default:'text'"`
 	// 父 Chunk ID，用于关联图片 Chunk 和原始文本 Chunk
 	ParentChunkID string `json:"parent_chunk_id"          gorm:"type:varchar(36);index"`
 	// 关系 Chunk ID，用于关联关系 Chunk 和原始文本 Chunk
@@ -207,13 +207,13 @@ type ChunkRevision struct {
 	TenantID        uint64    `json:"tenant_id" gorm:"index"`
 	KnowledgeBaseID string    `json:"knowledge_base_id" gorm:"type:varchar(36);index"`
 	KnowledgeID     string    `json:"knowledge_id" gorm:"type:varchar(36);index"`
-	ChunkID         string    `json:"chunk_id" gorm:"type:varchar(36);uniqueIndex:idx_chunk_revision" extensions:"x-agent"`
-	Revision        int       `json:"revision" gorm:"uniqueIndex:idx_chunk_revision" extensions:"x-agent"`
-	Content         string    `json:"content" gorm:"type:text" extensions:"x-agent"`
-	IsEnabled       bool      `json:"is_enabled" extensions:"x-agent"`
+	ChunkID         string    `json:"chunk_id" gorm:"type:varchar(36);uniqueIndex:idx_chunk_revision"`
+	Revision        int       `json:"revision" gorm:"uniqueIndex:idx_chunk_revision"`
+	Content         string    `json:"content" gorm:"type:text"`
+	IsEnabled       bool      `json:"is_enabled"`
 	EditorID        string    `json:"editor_id" gorm:"type:varchar(64)"`
-	EditSource      string    `json:"edit_source" gorm:"type:varchar(16)" extensions:"x-agent"`
-	EditedAt        time.Time `json:"edited_at" extensions:"x-agent"`
+	EditSource      string    `json:"edit_source" gorm:"type:varchar(16)"`
+	EditedAt        time.Time `json:"edited_at"`
 	CreatedAt       time.Time `json:"created_at"`
 }
 

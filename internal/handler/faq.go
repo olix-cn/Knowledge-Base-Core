@@ -47,7 +47,7 @@ func NewFAQHandler(
 // faqDeleteRequest is a request for deleting FAQ entries in batch
 type faqDeleteRequest struct {
 	// Entries to delete (entry_id).
-	IDs []int64 `json:"ids" binding:"required,min=1" extensions:"x-agent=entry_ids,x-agent-maximum=20"`
+	IDs []int64 `json:"ids" binding:"required,min=1"`
 }
 
 // faqEntryTagBatchRequest is a request for updating tags for FAQ entries in batch
@@ -59,7 +59,7 @@ type faqEntryTagBatchRequest struct {
 // addSimilarQuestionsRequest is a request for adding similar questions to a FAQ entry
 type addSimilarQuestionsRequest struct {
 	// Phrasings to add to the entry.
-	SimilarQuestions []string `json:"similar_questions" binding:"required,min=1" extensions:"x-agent"`
+	SimilarQuestions []string `json:"similar_questions" binding:"required,min=1"`
 }
 
 // ListEntries godoc
@@ -81,8 +81,7 @@ type addSimilarQuestionsRequest struct {
 // @Failure      400        {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"faq.list_entries","risk":"read","root":"data.data"}
-// @x-agent-hint "FAQ entries of an FAQ knowledge base, newest first; keyword searches questions and answers."
+
 // @Router       /knowledge-bases/{id}/faq/entries [get]
 func (h *FAQHandler) ListEntries(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -208,8 +207,7 @@ func (h *FAQHandler) UpsertEntries(c *gin.Context) {
 // @Failure      400      {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"faq.create_entry","risk":"write","target":"knowledge_base.get","label":"name"}
-// @x-agent-hint "Adds one FAQ entry. Questions already used by another entry are refused."
+
 // @Router       /knowledge-bases/{id}/faq/entry [post]
 func (h *FAQHandler) CreateEntry(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -248,8 +246,7 @@ func (h *FAQHandler) CreateEntry(c *gin.Context) {
 // @Failure      400       {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"faq.update_entry","risk":"write","require_complete_target":true,"target":"faq.get_entry","label":"standard_question"}
-// @x-agent-hint "Replaces the whole entry. Read it with faq.get_entry first and send every field, changed or not, or the rest is lost. Updates are refused if the current entry is truncated; use the FAQ editor for entries beyond the complete-read limits. To only add phrasings, use faq.add_similar_questions."
+
 // @Router       /knowledge-bases/{id}/faq/entries/{entry_id} [put]
 func (h *FAQHandler) UpdateEntry(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -359,8 +356,7 @@ func (h *FAQHandler) UpdateEntryFieldsBatch(c *gin.Context) {
 // @Failure      400      {object}  errors.AppError         "请求参数错误"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"faq.delete_entries","risk":"destructive","target":"knowledge_base.get","label":"name","items":{"param":"entry_ids","target":"faq.get_entry","as":"entry_id","label":"standard_question"}}
-// @x-agent-hint "Removes up to 20 FAQ entries. Cannot be undone; the confirmation lists every question."
+
 // @Router       /knowledge-bases/{id}/faq/entries [delete]
 func (h *FAQHandler) DeleteEntries(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -487,7 +483,6 @@ func (h *FAQHandler) ExportEntries(c *gin.Context) {
 // @Failure      404       {object}  errors.AppError         "条目不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"faq.get_entry","risk":"read"}
 // @Router       /knowledge-bases/{id}/faq/entries/{entry_id} [get]
 func (h *FAQHandler) GetEntry(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -608,8 +603,7 @@ func (h *FAQHandler) authorizedImportProgress(ctx context.Context, taskID string
 // @Failure      404       {object}  errors.AppError             "条目不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"faq.add_similar_questions","risk":"write","target":"faq.get_entry","label":"standard_question"}
-// @x-agent-hint "Adds phrasings to an entry and keeps everything else."
+
 // @Router       /knowledge-bases/{id}/faq/entries/{entry_id}/similar-questions [post]
 func (h *FAQHandler) AddSimilarQuestions(c *gin.Context) {
 	ctx := c.Request.Context()

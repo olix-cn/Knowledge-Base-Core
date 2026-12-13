@@ -19,12 +19,7 @@ spec:
       {{- include "knowledge-base-core.componentSelectorLabels" (dict "component" "app" "context" .) | nindent 6 }}
   strategy:
     {{- $strategy := .Values.app.strategy | default dict }}
-    {{- $accessModes := .Values.dataFiles.persistence.accessModes | default (list "ReadWriteOnce") }}
-    {{- $defaultStrategyType := "RollingUpdate" }}
-    {{- if and .Values.dataFiles.persistence.enabled (not (has "ReadWriteMany" $accessModes)) }}
-    {{- $defaultStrategyType = "Recreate" }}
-    {{- end }}
-    {{- $strategyType := $strategy.type | default $defaultStrategyType }}
+    {{- $strategyType := $strategy.type | default "RollingUpdate" }}
     {{- if not (has $strategyType (list "RollingUpdate" "Recreate")) }}
     {{- fail "app.strategy.type must be RollingUpdate or Recreate" }}
     {{- end }}
@@ -116,14 +111,27 @@ spec:
             # Retrieval & Storage
             - name: RETRIEVE_DRIVER
               value: {{ .Values.app.env.RETRIEVE_DRIVER | quote }}
-            {{- range $key := list "KB_CORE_SEARCH_CONCURRENCY" "KB_CORE_INITIALIZATION_ENABLED" "KB_CORE_CHUNK_PREVIEW_ENABLED" "KB_CORE_AGENT_TOOLS_ENABLED" "KB_CORE_DATASOURCE_SCHEDULER_ENABLED" }}
+            {{- range $key := list "KB_CORE_SEARCH_CONCURRENCY" "KB_CORE_INITIALIZATION_ENABLED" "KB_CORE_CHUNK_PREVIEW_ENABLED" "KB_CORE_AGENT_TOOLS_ENABLED" }}
             - name: {{ $key }}
               value: {{ index $.Values.app.env $key | quote }}
             {{- end }}
             - name: STORAGE_TYPE
               value: {{ .Values.app.env.STORAGE_TYPE | quote }}
-            - name: LOCAL_STORAGE_BASE_DIR
-              value: {{ .Values.app.env.LOCAL_STORAGE_BASE_DIR | quote }}
+            - name: QDRANT_HOST
+              value: {{ include "knowledge-base-core.fullname" . }}-qdrant
+            - name: MINIO_ENDPOINT
+              value: {{ include "knowledge-base-core.fullname" . }}-minio:9000
+            - name: SSRF_WHITELIST_EXTRA
+              value: "{{ include "knowledge-base-core.fullname" . }}-minio,{{ include "knowledge-base-core.fullname" . }}-qdrant"
+            - name: MINIO_BUCKET_NAME
+              value: knowledge
+            - name: MINIO_ACCESS_KEY_ID
+              value: {{ .Values.minio.rootUser | quote }}
+            - name: MINIO_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "knowledge-base-core.secretName" . }}
+                  key: MINIO_SECRET_ACCESS_KEY
             # Document reader
             - name: DOCREADER_ADDR
               value: {{ printf "%s:50051" (include "knowledge-base-core.serviceName" (dict "component" "docreader" "context" .)) | quote }}
@@ -136,10 +144,8 @@ spec:
             # Additional environment variables
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- with .Values.app.extraVolumeMounts }}
           volumeMounts:
-            - name: data-files
-              mountPath: /data/files
-            {{- with .Values.app.extraVolumeMounts }}
             # Additional volume mounts
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -153,15 +159,8 @@ spec:
           readinessProbe:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+      {{- with .Values.app.extraVolumes }}
       volumes:
-        - name: data-files
-          {{- if .Values.dataFiles.persistence.enabled }}
-          persistentVolumeClaim:
-            claimName: {{ .Values.dataFiles.persistence.existingClaim | default (printf "%s-data-files" (include "knowledge-base-core.fullname" .)) }}
-          {{- else }}
-          emptyDir: {}
-          {{- end }}
-        {{- with .Values.app.extraVolumes }}
         # Additional volumes
         {{- toYaml . | nindent 8 }}
         {{- end }}

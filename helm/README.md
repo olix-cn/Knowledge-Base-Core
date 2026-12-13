@@ -43,9 +43,8 @@ Omit `-f values-registry.yaml` when the default images are already present on th
 
 ### Production Installation
 
-For a new deployment with the default local file storage, use a single App replica and
-an update strategy that releases the old Pod's volume before starting its
-replacement:
+Use a pre-created Secret with `MINIO_SECRET_ACCESS_KEY` alongside the database, Redis and application keys. When Helm creates the Secret, set `minio.rootPassword` instead. The App uses the internal MinIO and Qdrant services. Back up both volumes before upgrading.
+
 
 ```yaml
 # values-production.yaml
@@ -78,50 +77,6 @@ helm install knowledge-base-core ./helm \
   -f values-production.yaml \
   -f values-registry.yaml
 ```
-
-The chart-created data-files PVC uses `ReadWriteOnce` (RWO). RWO allows several
-Pods to mount the volume on the same node; it does not provide shared writable
-access across nodes. When `app.strategy.type` is omitted, the chart detects this
-single-writer storage and defaults to `Recreate`, which terminates the old Pods
-before starting replacements. **App upgrades have downtime**; volume
-detach/attach can still take time. This strategy does not make RWO storage
-suitable for multiple App replicas across nodes. See Kubernetes documentation on
-[access modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes)
-and [Deployment strategies](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#strategy).
-
-For multiple App replicas using local storage, first provision and verify a
-shared filesystem PVC that supports `ReadWriteMany` (RWX) on the intended nodes.
-Apply the following override together with `values-production.yaml`:
-
-```yaml
-# values-shared-storage.yaml
-app:
-  replicaCount: 3
-  strategy:
-    type: RollingUpdate
-
-dataFiles:
-  persistence:
-    enabled: true
-    existingClaim: knowledge-base-core-shared-files  # Pre-provisioned, verified RWX PVC
-```
-
-```bash
-helm install knowledge-base-core ./helm \
-  --namespace knowledge-base-core \
-  -f values-production.yaml \
-  -f values-registry.yaml \
-  -f values-shared-storage.yaml
-```
-
-The existing claim must be in the release namespace and allow the App containers
-to read and write `/data/files`. The chart references it without creating or
-validating its access mode. All App replicas must see the same files; disabling
-persistence or assigning independent local volumes does not provide shared
-storage. This override addresses App file storage only, not high availability
-for the chart's database or other components. Object storage is another option
-only after configuring the provider and checking that all paths needed by your
-deployment are accessible to every replica.
 
 ### Mounting Extra Volumes into the App Pod
 
@@ -234,13 +189,9 @@ pre-existing Service name does not automatically transfer its ownership to Helm.
 | `app.extraVolumeMounts` | Additional volume mounts for the app container (names must match `extraVolumes`) | `[]` |
 | `app.podAnnotations` | Extra annotations for the app Pod template metadata (not the Deployment metadata); rendered verbatim into `spec.template.metadata.annotations` | `{}` |
 
-### Data Files Storage
+### Storage services
 
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `dataFiles.persistence.enabled` | Create or mount persistent uploaded-file storage | `true` |
-| `dataFiles.persistence.accessModes` | Access modes for a chart-created data-files PVC; `ReadWriteMany` permits rolling App updates | `[ReadWriteOnce]` |
-| `dataFiles.persistence.existingClaim` | Use a pre-provisioned PVC instead of creating one | `""` |
+MinIO stores originals and attachments in the `knowledge` bucket. Qdrant handles vector and keyword queries. Both services run as single-replica StatefulSets. Configure volume sizes using `minio.persistence.size` and `qdrant.persistence.size`. The default App rollout is `RollingUpdate`. See the [upgrade instructions](../README.md#存储升级) before changing existing bindings.
 
 ### DocReader
 
@@ -292,11 +243,6 @@ pre-existing Service name does not automatically transfer its ownership to Helm.
 | `secrets.dbName` | Database name | `knowledge-base-core` |
 | `secrets.redisPassword` | Redis password | `""` (required) |
 | `secrets.existingSecret` | Use existing secret | `""` |
-
-### Optional Components
-
-For MinIO and alternative vector stores, deploy
-the service separately and configure the App to use it.
 
 ## Security Best Practices
 

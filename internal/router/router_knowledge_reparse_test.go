@@ -143,7 +143,7 @@ func TestKnowledgeReparseRoutes(t *testing.T) {
 			cfg := &config.Config{Tenant: &config.TenantConfig{EnableRBAC: &enabled}}
 			kg, kb, queue := &reparseRouteKnowledge{}, &reparseRouteKB{}, &reparseRouteQueue{}
 			h := handler.NewKnowledgeHandler(cfg, kg, kb, nil, nil, nil, nil, nil, queue, nil, nil)
-			kbHandler := handler.NewCoreKnowledgeBaseHandler(cfg, kb, kg, queue, nil, nil, nil, nil)
+			kbHandler := handler.NewCoreKnowledgeBaseHandler(cfg, kb, kg, queue, nil, nil, nil, nil, nil, nil)
 			guards := newRBACGuards(cfg, kbHandler, h, nil, nil, kb, kg, nil, nil, nil)
 			role := tc.role
 			if role == "" {

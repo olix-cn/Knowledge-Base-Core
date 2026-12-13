@@ -66,10 +66,7 @@ app:
   # -- Number of replicas
   replicaCount: 1
 
-  # -- App update strategy. Leave empty to select a safe default from the
-  # data-files storage: `Recreate` for a persistent single-writer claim, and
-  # `RollingUpdate` when persistence is disabled or `ReadWriteMany` is used.
-  # Set this explicitly to override the derived strategy.
+  # The app is stateless. Originals and attachments live in MinIO.
   strategy:
     type: ""
     # -- Only used with RollingUpdate; integers and percentages are supported.
@@ -110,16 +107,12 @@ app:
   # Ref: https://knowledge-base-core/blob/main/docker-compose.yml
   env:
     GIN_MODE: release
-    # -- Retrieval driver: postgres, elasticsearch_v7, elasticsearch_v8, qdrant
-    RETRIEVE_DRIVER: postgres
+    RETRIEVE_DRIVER: qdrant
     KB_CORE_SEARCH_CONCURRENCY: "4"
     KB_CORE_INITIALIZATION_ENABLED: "true"
     KB_CORE_CHUNK_PREVIEW_ENABLED: "true"
     KB_CORE_AGENT_TOOLS_ENABLED: "true"
-    KB_CORE_DATASOURCE_SCHEDULER_ENABLED: "true"
-    # -- Storage type: local, minio, cos, tos, s3
-    STORAGE_TYPE: local
-    LOCAL_STORAGE_BASE_DIR: /data/files
+    STORAGE_TYPE: minio
     AUTO_RECOVER_DIRTY: "true"
     CONCURRENCY_POOL_SIZE: "5"
     TZ: UTC
@@ -221,7 +214,7 @@ docreader:
 
   # -- Environment variables
   env:
-    STORAGE_TYPE: local
+    STORAGE_TYPE: minio
 
   # -- Service configuration
   service:
@@ -340,24 +333,6 @@ redis:
   affinity: {}
 
 # -----------------------------------------------------------------------------
-# Data Files Storage
-# -----------------------------------------------------------------------------
-dataFiles:
-  persistence:
-    # -- Enable persistence for uploaded files
-    enabled: true
-    # -- Size of the PVC
-    size: 10Gi
-    # -- Access modes for the created `data-files` claim. The chart's default
-    # single-writer claim requires `app.strategy.type: Recreate` (see
-    # `app.strategy`); set `ReadWriteMany` here when the storage class supports
-    # it (NFS, CephFS, EFS, ...) and the App can keep rolling updates.
-    accessModes:
-      - ReadWriteOnce
-    # -- Use existing PVC (leave empty to create new)
-    existingClaim: ""
-
-# -----------------------------------------------------------------------------
 # Ingress Configuration
 # -----------------------------------------------------------------------------
 ingress:
@@ -425,14 +400,12 @@ secrets:
   existingSecret: ""
 
 # -----------------------------------------------------------------------------
-# Optional Components (Profiles from docker-compose)
+# Storage services
 # -----------------------------------------------------------------------------
 
 # -- MinIO configuration (S3-compatible storage)
-# Equivalent to: docker compose --profile minio
 minio:
-  # -- Enable MinIO
-  enabled: false
+  enabled: true
   image:
     repository: pgsty/minio
     # -- Image tag (matches docker-compose.yml)
@@ -446,10 +419,8 @@ minio:
     size: 20Gi
 
 # -- Qdrant configuration (Vector Database)
-# Equivalent to: docker compose --profile qdrant
 qdrant:
-  # -- Enable Qdrant as alternative vector store
-  enabled: false
+  enabled: true
   image:
     repository: qdrant/qdrant
     # -- Image tag (matches docker-compose.yml)

@@ -225,20 +225,7 @@ func hasMixedEngineTypes(results []*types.RetrieveResult) bool {
 // caller of Normalize to deduplicate "unknown engine" WARN logs per
 // request.
 func isKnownEngineType(t types.RetrieverEngineType) bool {
-	switch t {
-	case types.ElasticsearchRetrieverEngineType,
-		types.ElasticFaissRetrieverEngineType,
-		types.MilvusRetrieverEngineType,
-		types.PostgresRetrieverEngineType,
-		types.QdrantRetrieverEngineType,
-		types.WeaviateRetrieverEngineType,
-		types.SQLiteRetrieverEngineType,
-		types.InfinityRetrieverEngineType,
-		types.TencentVectorDBRetrieverEngineType,
-		types.DorisRetrieverEngineType:
-		return true
-	}
-	return false
+	return t == types.QdrantRetrieverEngineType
 }
 
 // multiStoreRetrieveTimeout reads MULTI_STORE_RETRIEVE_TIMEOUT_SEC; falls

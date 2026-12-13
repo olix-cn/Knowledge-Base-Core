@@ -54,6 +54,19 @@ func NewKVHybridRetrieveEngine(indexRepository interfaces.RetrieveEngineReposito
 }
 
 // EngineType returns the type of the retrieval engine
+type IndexDiagnostics interface {
+	CheckConnectivity(context.Context) error
+	CountDocument(context.Context, string, string) (uint64, error)
+}
+
+func Diagnostics(engine interfaces.RetrieveEngineService) IndexDiagnostics {
+	if hybrid, ok := engine.(*KeywordsVectorHybridRetrieveEngineService); ok {
+		probe, _ := hybrid.indexRepository.(IndexDiagnostics)
+		return probe
+	}
+	return nil
+}
+
 func (v *KeywordsVectorHybridRetrieveEngineService) EngineType() types.RetrieverEngineType {
 	return v.engineType
 }

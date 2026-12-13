@@ -12,7 +12,6 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
-	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/utils"
 )
 
@@ -26,7 +25,6 @@ type Config struct {
 	Models          []ModelConfig          `yaml:"models"           json:"models"`
 	VectorDatabase  *VectorDatabaseConfig  `yaml:"vector_database"  json:"vector_database"`
 	DocReader       *DocReaderConfig       `yaml:"docreader"        json:"docreader"`
-	ExtractManager  *ExtractManagerConfig  `yaml:"extract"          json:"extract"`
 	PromptTemplates *PromptTemplatesConfig `yaml:"prompt_templates" json:"prompt_templates"`
 }
 
@@ -46,13 +44,9 @@ type VectorDatabaseConfig struct {
 type ConversationConfig struct {
 	Summary                       *SummaryConfig `yaml:"summary"                          json:"summary"`
 	GenerateSummaryPromptID       string         `yaml:"generate_summary_prompt_id"        json:"generate_summary_prompt_id"`
-	ExtractEntitiesPromptID       string         `yaml:"extract_entities_prompt_id"        json:"extract_entities_prompt_id"`
-	ExtractRelationshipsPromptID  string         `yaml:"extract_relationships_prompt_id"   json:"extract_relationships_prompt_id"`
 	GenerateQuestionsPromptID     string         `yaml:"generate_questions_prompt_id"      json:"generate_questions_prompt_id"`
 	GenerateKBDescriptionPromptID string         `yaml:"generate_kb_description_prompt_id" json:"generate_kb_description_prompt_id"`
 	GenerateSummaryPrompt         string         `yaml:"-" json:"generate_summary_prompt"`
-	ExtractEntitiesPrompt         string         `yaml:"-" json:"extract_entities_prompt"`
-	ExtractRelationshipsPrompt    string         `yaml:"-" json:"extract_relationships_prompt"`
 	GenerateQuestionsPrompt       string         `yaml:"-" json:"generate_questions_prompt"`
 	GenerateKBDescriptionPrompt   string         `yaml:"-" json:"generate_kb_description_prompt"`
 }
@@ -161,7 +155,6 @@ type PromptTemplate struct {
 type PromptTemplatesConfig struct {
 	GenerateSummary       []PromptTemplate `yaml:"generate_summary"       json:"generate_summary,omitempty"`
 	GenerateKBDescription []PromptTemplate `yaml:"generate_kb_description" json:"generate_kb_description,omitempty"`
-	GraphExtraction       []PromptTemplate `yaml:"graph_extraction"       json:"graph_extraction,omitempty"`
 	GenerateQuestions     []PromptTemplate `yaml:"generate_questions"     json:"generate_questions,omitempty"`
 }
 
@@ -171,11 +164,6 @@ type ModelConfig struct {
 	Source     string                 `yaml:"source"     json:"source"`
 	ModelName  string                 `yaml:"model_name" json:"model_name"`
 	Parameters map[string]interface{} `yaml:"parameters" json:"parameters"`
-}
-
-// ExtractManagerConfig 抽取管理器配置
-type ExtractManagerConfig struct {
-	ExtractGraph *types.PromptTemplateStructured `yaml:"extract_graph" json:"extract_graph"`
 }
 
 // resolvedConfigDir holds the directory of the loaded config file. Populated by
@@ -396,20 +384,6 @@ func backfillConversationDefaults(cfg *Config) {
 			fmt.Printf("Warning: generate_kb_description_prompt_id %q not found\n", conv.GenerateKBDescriptionPromptID)
 		}
 	}
-	if conv.ExtractEntitiesPromptID != "" {
-		if t := FindTemplateByID(pt, conv.ExtractEntitiesPromptID); t != nil {
-			conv.ExtractEntitiesPrompt = t.Content
-		} else {
-			fmt.Printf("Warning: extract_entities_prompt_id %q not found\n", conv.ExtractEntitiesPromptID)
-		}
-	}
-	if conv.ExtractRelationshipsPromptID != "" {
-		if t := FindTemplateByID(pt, conv.ExtractRelationshipsPromptID); t != nil {
-			conv.ExtractRelationshipsPrompt = t.Content
-		} else {
-			fmt.Printf("Warning: extract_relationships_prompt_id %q not found\n", conv.ExtractRelationshipsPromptID)
-		}
-	}
 	if conv.GenerateQuestionsPromptID != "" {
 		if t := FindTemplateByID(pt, conv.GenerateQuestionsPromptID); t != nil {
 			conv.GenerateQuestionsPrompt = t.Content
@@ -429,7 +403,6 @@ func FindTemplateByID(pt *PromptTemplatesConfig, id string) *PromptTemplate {
 	for _, list := range [][]PromptTemplate{
 		pt.GenerateSummary,
 		pt.GenerateKBDescription,
-		pt.GraphExtraction,
 		pt.GenerateQuestions,
 	} {
 		for i := range list {
@@ -460,7 +433,6 @@ func loadPromptTemplates(configDir string) (*PromptTemplatesConfig, error) {
 	templateFiles := map[string]*[]PromptTemplate{
 		"generate_summary.yaml":        &config.GenerateSummary,
 		"generate_kb_description.yaml": &config.GenerateKBDescription,
-		"graph_extraction.yaml":        &config.GraphExtraction,
 		"generate_questions.yaml":      &config.GenerateQuestions,
 	}
 

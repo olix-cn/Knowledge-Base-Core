@@ -24,24 +24,24 @@ import (
 // catalog models, thinking capabilities) comes from here; the frontend keeps
 // no vendor table of its own.
 type ModelProviderDTO struct {
-	Value        string            `json:"value" extensions:"x-agent=provider"`
-	Label        string            `json:"label" extensions:"x-agent"`
+	Value        string            `json:"value"`
+	Label        string            `json:"label"`
 	Labels       map[string]string `json:"labels,omitempty"`
-	Description  string            `json:"description" extensions:"x-agent,x-agent-detail"`
+	Description  string            `json:"description"`
 	Descriptions map[string]string `json:"descriptions,omitempty"`
 	Website      string            `json:"website,omitempty"`
 	// Icon is a data: URI (image/svg+xml;base64) ready for <img src>.
 	Icon         string                 `json:"icon,omitempty"`
 	API          api.API                `json:"api"`
 	Auth         providers.AuthStyle    `json:"auth"`
-	RequiresAuth bool                   `json:"requiresAuth" extensions:"x-agent=requires_auth"`
+	RequiresAuth bool                   `json:"requiresAuth"`
 	DefaultURLs  map[string]string      `json:"defaultUrls"`
-	ModelTypes   []string               `json:"modelTypes" extensions:"x-agent=model_types"`
+	ModelTypes   []string               `json:"modelTypes"`
 	ExtraFields  []providers.ExtraField `json:"extraFields,omitempty"`
 	// CredentialLabels rename the primary credential input for the model
 	// types that do not take a plain API key (signed rerank APIs).
 	CredentialLabels []providers.CredentialLabel `json:"credentialLabels,omitempty"`
-	Models           []ModelCatalogEntryDTO      `json:"models,omitempty" extensions:"x-agent,x-agent-detail"`
+	Models           []ModelCatalogEntryDTO      `json:"models,omitempty"`
 	Thinking         ProviderThinkingDTO         `json:"thinking"`
 	Order            int                         `json:"order"`
 }
@@ -55,13 +55,13 @@ type ProviderThinkingDTO struct {
 
 // ModelCatalogEntryDTO is one catalog model for the picker.
 type ModelCatalogEntryDTO struct {
-	ID              string                `json:"id" extensions:"x-agent=model_name"`
-	Name            string                `json:"name" extensions:"x-agent=display_name"`
-	Type            string                `json:"type" extensions:"x-agent"`
+	ID              string                `json:"id"`
+	Name            string                `json:"name"`
+	Type            string                `json:"type"`
 	API             api.API               `json:"api,omitempty"`
-	Reasoning       bool                  `json:"reasoning" extensions:"x-agent"`
-	Input           []string              `json:"input,omitempty" extensions:"x-agent"`
-	ContextWindow   int                   `json:"context_window,omitempty" extensions:"x-agent"`
+	Reasoning       bool                  `json:"reasoning"`
+	Input           []string              `json:"input,omitempty"`
+	ContextWindow   int                   `json:"context_window,omitempty"`
 	MaxOutputTokens int                   `json:"max_output_tokens,omitempty"`
 	Dimension       int                   `json:"dimension,omitempty"`
 	ThinkingLevels  []api.ReasoningEffort `json:"thinking_levels"`
@@ -194,8 +194,7 @@ func providerDTO(v *modelruntime.Provider, modelType types.ModelType, includeMod
 // @Success      200         {object}  handler.DataResponse{data=[]handler.ModelProviderDTO}  "厂商列表"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"model.list_providers","risk":"read","max_items":200}
-// @x-agent-hint "Lists the providers of the model catalog, including vendors an admin added, by id and name. Use the id as model_draft.provider in open_page, and read one provider's models with model.get_provider."
+
 // @Router       /models/providers [get]
 func (h *ModelHandler) ListModelProviders(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -257,8 +256,7 @@ func parseProviderModelType(c *gin.Context, modelType string) (types.ModelType, 
 // @Failure      404         {object}  errors.AppError  "厂商不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth
-// @x-agent      {"id":"model.get_provider","risk":"read"}
-// @x-agent-hint "One catalog provider with the models it offers: model_name is what model_draft.model_name takes in open_page. Pass model_type to keep one kind, and keyword when the list is truncated."
+
 // @Router       /models/providers/{provider} [get]
 func (h *ModelHandler) GetModelProvider(c *gin.Context) {
 	ctx := c.Request.Context()

@@ -371,12 +371,13 @@ func (s *knowledgeService) publishReplacement(ctx context.Context, kb *types.Kno
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	// Old files and index rows are owned by the transactional retirement queue.
 	s.drainDocumentCleanup(cleanup, k)
 	if len(obsoleteImages) > 0 {
 		deleteExtractedImages(cleanup, s.resolveFileService(cleanup, kb), knowledgeResourceOwners(s.resourceCatalog, k.ID), obsoleteImages)
 	}
-	enqueueDataTableSummaryIfNeeded(ctx, s.task, k.TenantID, k.ID, k.FileName, k.FileType, kb.SummaryModelID, kb.EmbeddingModelID)
+	if tableSummaryEnabled(kb, k) {
+		enqueueDataTableSummaryIfNeeded(ctx, s.task, k.TenantID, k.ID, k.FileName, k.FileType, kb.SummaryModelID, kb.EmbeddingModelID)
+	}
 	return nil
 }
 

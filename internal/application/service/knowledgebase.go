@@ -13,7 +13,6 @@ import (
 	"knowledge-base-core/internal/application/access"
 	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/application/service/retriever"
-	"knowledge-base-core/internal/datasource"
 	apperrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/storageallowlist"
@@ -55,13 +54,9 @@ type knowledgeBaseService struct {
 	tenantRepo      interfaces.TenantRepository
 	fileSvc         interfaces.FileService
 	storageResolver interfaces.StorageBackendResolver
-	graphEngine     interfaces.RetrieveGraphRepository
 	asynqClient     interfaces.TaskEnqueuer
 	taskInspector   interfaces.TaskInspector
 	taskPendingRepo interfaces.TaskPendingOpsRepository
-	dsRepo          interfaces.DataSourceRepository
-	syncLogRepo     interfaces.SyncLogRepository
-	dsScheduler     *datasource.Scheduler
 	audit           interfaces.AuditLogService
 	resourceCatalog interfaces.ResourceCatalog
 	wikiRepo        interfaces.WikiPageRepository
@@ -81,9 +76,6 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 	asynqClient interfaces.TaskEnqueuer,
 	taskInspector interfaces.TaskInspector,
 	taskPendingRepo interfaces.TaskPendingOpsRepository,
-	dsRepo interfaces.DataSourceRepository,
-	syncLogRepo interfaces.SyncLogRepository,
-	dsScheduler *datasource.Scheduler,
 	audit interfaces.AuditLogService,
 	resourceCatalog interfaces.ResourceCatalog,
 	wikiRepo interfaces.WikiPageRepository,
@@ -102,9 +94,6 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 		asynqClient:     asynqClient,
 		taskInspector:   taskInspector,
 		taskPendingRepo: taskPendingRepo,
-		dsRepo:          dsRepo,
-		syncLogRepo:     syncLogRepo,
-		dsScheduler:     dsScheduler,
 		audit:           audit,
 		resourceCatalog: resourceCatalog,
 		wikiRepo:        wikiRepo,
@@ -131,9 +120,6 @@ func (s *knowledgeBaseService) CreateKnowledgeBase(ctx context.Context,
 	kb *types.KnowledgeBase,
 ) (*types.KnowledgeBase, error) {
 	// Generate UUID and set creation timestamps
-	if kb.IndexingStrategy.GraphEnabled || (kb.ExtractConfig != nil && kb.ExtractConfig.Enabled) {
-		return nil, apperrors.NewBadRequestError("Entity graph indexing is no longer supported")
-	}
 	if kb.ID == "" {
 		kb.ID = uuid.New().String()
 	}
@@ -219,6 +205,9 @@ func (s *knowledgeBaseService) applyAndValidateStorageBackend(ctx context.Contex
 		id = strings.TrimSpace(*kb.StorageBackendID)
 	}
 	provider := kb.GetStorageProvider()
+	if provider != "" && provider != "minio" {
+		return apperrors.NewBadRequestError("only minio is supported")
+	}
 	// A newly created KB without an explicit instance follows the concrete
 	// tenant default. The legacy provider is only a fallback for workspaces
 	// that have not been migrated yet.
@@ -584,10 +573,6 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 	}
 
 	logger.Infof(ctx, "Updating knowledge base, ID: %s, name: %s", id, name)
-	if config != nil && ((config.IndexingStrategy != nil && config.IndexingStrategy.GraphEnabled) ||
-		(config.ExtractConfig != nil && config.ExtractConfig.Enabled)) {
-		return nil, apperrors.NewBadRequestError("Entity graph indexing is no longer supported")
-	}
 
 	// Get existing knowledge base
 	kb, err := s.repo.GetKnowledgeBaseByID(ctx, id)
@@ -639,11 +624,6 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 			profileWasEnabled = kb.ProfileConfig.IsEnabled()
 			kb.ProfileConfig = config.ProfileConfig
 		}
-		if config.ExtractConfig != nil {
-			kb.ExtractConfig = config.ExtractConfig
-			changedFields = append(changedFields, "extract_config")
-		}
-		// Update indexing strategy — syncs to ExtractConfig for backward compat
 		if config.IndexingStrategy != nil {
 			if !config.IndexingStrategy.HasAnyIndexing() {
 				return nil, errors.New("at least one indexing strategy must be enabled")
@@ -765,6 +745,8 @@ func (s *knowledgeBaseService) updateStorageBackend(
 	}
 	next := *kb
 	next.StorageBackendID = &id
+	// Resolve the explicitly selected instance independently of the old alias.
+	next.SetStorageProvider("minio")
 	if err := s.applyAndValidateStorageBackend(ctx, &next); err != nil {
 		return false, err
 	}
@@ -817,7 +799,7 @@ func (s *knowledgeBaseService) requireModelType(
 
 // DeleteKnowledgeBase deletes a knowledge base by its ID
 // This method marks the knowledge base as deleted and enqueues an async task
-// to handle the heavy cleanup operations (embeddings, chunks, files, graph data)
+// to handle the heavy cleanup operations (embeddings, chunks, files)
 func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id string) error {
 	if id == "" {
 		logger.Error(ctx, "Knowledge base ID is empty")
@@ -872,7 +854,7 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 	kbCleanupCtx, cancelKBCleanup := context.WithTimeout(
 		context.WithoutCancel(ctx), kbTaskCleanupTimeout,
 	)
-	s.cleanupTasksForKnowledgeBase(kbCleanupCtx, id, nil, nil)
+	s.cleanupTasksForKnowledgeBase(kbCleanupCtx, id, nil)
 	cancelKBCleanup()
 
 	// Step 1b: Remove all organization shares for this KB so org settings no longer show them
@@ -882,22 +864,10 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 		}
 	}
 
-	// Step 1c: Stop and soft-delete all data sources bound to this KB so cron
-	// schedules and in-flight sync logs do not keep running against a deleted KB.
-	dataSourceIDs := s.deleteDataSourcesForKnowledgeBase(ctx, id)
-	if len(dataSourceIDs) > 0 {
-		dsCancelCtx, cancelDSCancel := context.WithTimeout(
-			context.WithoutCancel(ctx), kbTaskCleanupTimeout,
-		)
-		s.cancelTasksForKnowledgeBase(dsCancelCtx, id, nil, dataSourceIDs)
-		cancelDSCancel()
-	}
-
 	// Step 2: Enqueue async task for heavy cleanup operations
 	payload := types.KBDeletePayload{
 		TenantID:         tenantID,
 		KnowledgeBaseID:  id,
-		DataSourceIDs:    dataSourceIDs,
 		EffectiveEngines: tenantInfo.GetEffectiveEngines(),
 		VectorStoreID:    vectorStoreIDSnapshot, // snapshot taken before soft-delete
 	}
@@ -924,7 +894,7 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 }
 
 // ProcessKBDelete handles async knowledge base deletion task
-// This method performs heavy cleanup operations: deleting embeddings, chunks, files, and graph data
+// This method performs heavy cleanup operations: deleting embeddings, chunks, and files
 func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Task) (err error) {
 	var payload types.KBDeletePayload
 	if unmarshalErr := json.Unmarshal(t.Payload(), &payload); unmarshalErr != nil {
@@ -978,7 +948,7 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 		// return path, including retryable failures and cancellation.
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kbTaskCleanupTimeout)
 		defer cancel()
-		s.cleanupTasksForKnowledgeBase(cleanupCtx, kbID, knowledgeIDs, payload.DataSourceIDs)
+		s.cleanupTasksForKnowledgeBase(cleanupCtx, kbID, knowledgeIDs)
 	}()
 
 	logger.Infof(ctx, "Processing KB delete task for knowledge base: %s", kbID)
@@ -1001,7 +971,7 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 	// Repeat the best-effort queue scrub with document IDs. Some batch tasks
 	// only carry knowledge_id(s), and active work from the first pass may have
 	// enqueued another downstream task before cancellation reached it.
-	s.cleanupTasksForKnowledgeBase(ctx, kbID, knowledgeIDs, payload.DataSourceIDs)
+	s.cleanupTasksForKnowledgeBase(ctx, kbID, knowledgeIDs)
 
 	// Step 2: Delete all knowledge entries and their resources
 	if len(knowledgeList) > 0 {
@@ -1152,13 +1122,12 @@ func (s *knowledgeBaseService) cancelTasksForKnowledgeBase(
 	ctx context.Context,
 	kbID string,
 	knowledgeIDs []string,
-	dataSourceIDs []string,
 ) {
 	canceller, ok := s.taskInspector.(interfaces.KnowledgeBaseTaskCanceller)
 	if !ok || kbID == "" {
 		return
 	}
-	if _, _, err := canceller.CancelTasksForKnowledgeBase(ctx, kbID, knowledgeIDs, dataSourceIDs); err != nil {
+	if _, _, err := canceller.CancelTasksForKnowledgeBase(ctx, kbID, knowledgeIDs); err != nil {
 		logger.Warnf(ctx, "Failed to cancel queued tasks for deleted KB %s: %v", kbID, err)
 	}
 }
@@ -1170,7 +1139,6 @@ func (s *knowledgeBaseService) cleanupTasksForKnowledgeBase(
 	ctx context.Context,
 	kbID string,
 	knowledgeIDs []string,
-	dataSourceIDs []string,
 ) {
 	if kbID == "" {
 		return
@@ -1184,43 +1152,7 @@ func (s *knowledgeBaseService) cleanupTasksForKnowledgeBase(
 			logger.Warnf(ctx, "Failed to clear durable tasks for deleted KB %s: %v", kbID, err)
 		}
 	}
-	s.cancelTasksForKnowledgeBase(ctx, kbID, knowledgeIDs, dataSourceIDs)
-}
-
-// deleteDataSourcesForKnowledgeBase mirrors DataSourceService.DeleteDataSource for
-// every data source attached to the KB. Errors on individual sources are logged
-// but do not fail KB deletion — the KB record is already soft-deleted.
-func (s *knowledgeBaseService) deleteDataSourcesForKnowledgeBase(ctx context.Context, kbID string) []string {
-	if s.dsRepo == nil {
-		return nil
-	}
-
-	dataSources, err := s.dsRepo.FindByKnowledgeBase(ctx, kbID)
-	if err != nil {
-		logger.Warnf(ctx, "Failed to list data sources for deleted KB %s: %v", kbID, err)
-		return nil
-	}
-	dataSourceIDs := make([]string, 0, len(dataSources))
-	for _, ds := range dataSources {
-		if ds == nil || ds.ID == "" {
-			continue
-		}
-		dataSourceIDs = append(dataSourceIDs, ds.ID)
-		if err := s.dsRepo.Delete(ctx, ds.ID); err != nil {
-			logger.Warnf(ctx, "Failed to delete data source %s for KB %s: %v", ds.ID, kbID, err)
-			continue
-		}
-		if s.dsScheduler != nil {
-			s.dsScheduler.Remove(ds.ID)
-		}
-		if s.syncLogRepo != nil {
-			if err := s.syncLogRepo.CancelPendingByDataSource(ctx, ds.ID); err != nil {
-				logger.Warnf(ctx, "Failed to cancel pending sync logs for ds=%s (kb=%s): %v", ds.ID, kbID, err)
-			}
-		}
-		logger.Infof(ctx, "Data source deleted with knowledge base: ds=%s kb=%s", ds.ID, kbID)
-	}
-	return dataSourceIDs
+	s.cancelTasksForKnowledgeBase(ctx, kbID, knowledgeIDs)
 }
 
 // SetEmbeddingModel sets the embedding model for a knowledge base

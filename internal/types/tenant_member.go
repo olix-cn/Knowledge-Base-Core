@@ -126,12 +126,12 @@ type Membership struct {
 // the model directly would leak DeletedAt/UpdatedAt and lock the DB
 // schema into the public API. Use this for `/tenants/:id/members` only.
 type TenantMemberResponse struct {
-	UserID    string             `json:"user_id" extensions:"x-agent"`
-	Email     string             `json:"email" extensions:"x-agent"`
-	Username  string             `json:"username" extensions:"x-agent"`
+	UserID    string             `json:"user_id"`
+	Email     string             `json:"email"`
+	Username  string             `json:"username"`
 	Avatar    string             `json:"avatar,omitempty"`
-	Role      TenantRole         `json:"role" extensions:"x-agent"`
-	Status    TenantMemberStatus `json:"status" extensions:"x-agent"`
+	Role      TenantRole         `json:"role"`
+	Status    TenantMemberStatus `json:"status"`
 	InvitedBy *string            `json:"invited_by,omitempty"`
-	JoinedAt  time.Time          `json:"joined_at" extensions:"x-agent"`
+	JoinedAt  time.Time          `json:"joined_at"`
 }

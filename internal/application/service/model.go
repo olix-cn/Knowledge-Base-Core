@@ -63,55 +63,16 @@ func (s *modelService) decryptAppSecret(encrypted string) string {
 }
 
 // CreateModel creates a new model in the repository
-// For local models, it initiates an asynchronous download process
-// Remote models are immediately set to active status
 func (s *modelService) CreateModel(ctx context.Context, model *types.Model) error {
 	logger.Infof(ctx, "Creating model: %s, type: %s, source: %s", model.Name, model.Type, model.Source)
 
-	// Handle remote models (e.g., OpenAI, Azure)
-	if model.Source == types.ModelSourceRemote {
-		logger.Info(ctx, "Remote model detected, setting status to active")
-		model.Status = types.ModelStatusActive
-
-		logger.Info(ctx, "Saving remote model to repository")
-		err := s.repo.Create(ctx, model)
-		if err != nil {
-			logger.ErrorWithFields(ctx, err, map[string]interface{}{
-				"model_name": model.Name,
-				"model_type": model.Type,
-			})
-			return err
-		}
-
-		logger.Infof(ctx, "Remote model created successfully: %s", model.ID)
-		return nil
-	}
-
-	// Handle local models (e.g., Ollama)
-	logger.Info(ctx, "Local model detected, setting status to downloading")
-	model.Status = types.ModelStatusDownloading
-
-	logger.Info(ctx, "Saving local model to repository")
-	err := s.repo.Create(ctx, model)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"model_name": model.Name,
-			"model_type": model.Type,
-		})
-		return err
-	}
-
-	s.downloadModelAsync(ctx, model)
-
-	logger.Infof(ctx, "Model creation initiated successfully: %s", model.ID)
-	return nil
+	model.Status = types.ModelStatusActive
+	return s.repo.Create(ctx, model)
 }
 
 // CopyModel clones a tenant-owned model. The stored name stays the upstream
 // model identifier. displayName is the label chosen by the caller. Credentials
 // are copied from the source row because list responses never include them.
-// An active local model is already present, so the copy does not download it
-// again. A local model that is still downloading or failed starts a pull.
 func (s *modelService) CopyModel(ctx context.Context, sourceID, displayName string) (*types.Model, error) {
 	sourceID = strings.TrimSpace(sourceID)
 	if sourceID == "" {
@@ -155,21 +116,7 @@ func (s *modelService) CopyModel(ctx context.Context, sourceID, displayName stri
 	}
 	logger.Infof(ctx, "Copying model %s as %q", source.ID, displayName)
 
-	// Remote rows, and local rows that already finished downloading, are
-	// configuration copies. Only a local row that is not active needs a pull.
-	if model.Source != types.ModelSourceLocal || source.Status == types.ModelStatusActive {
-		model.Status = types.ModelStatusActive
-		if err := s.repo.Create(ctx, model); err != nil {
-			logger.ErrorWithFields(ctx, err, map[string]interface{}{
-				"model_id":   source.ID,
-				"model_name": model.Name,
-			})
-			return nil, err
-		}
-		return model, nil
-	}
-
-	model.Status = types.ModelStatusDownloading
+	model.Status = types.ModelStatusActive
 	if err := s.repo.Create(ctx, model); err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"model_id":   source.ID,
@@ -177,28 +124,7 @@ func (s *modelService) CopyModel(ctx context.Context, sourceID, displayName stri
 		})
 		return nil, err
 	}
-	s.downloadModelAsync(ctx, model)
 	return model, nil
-}
-
-func (s *modelService) downloadModelAsync(ctx context.Context, model *types.Model) {
-	logger.Infof(ctx, "Starting background download for model: %s", model.Name)
-	newCtx := logger.CloneContext(ctx)
-	go func() {
-		logger.Info(newCtx, "Background download started")
-		err := s.ollamaService.PullModel(newCtx, model.Name)
-		if err != nil {
-			logger.ErrorWithFields(newCtx, err, map[string]interface{}{
-				"model_name": model.Name,
-			})
-			model.Status = types.ModelStatusDownloadFailed
-		} else {
-			logger.Infof(newCtx, "Model download completed successfully: %s", model.Name)
-			model.Status = types.ModelStatusActive
-		}
-		logger.Infof(newCtx, "Updating model status to: %s", model.Status)
-		s.repo.Update(newCtx, model)
-	}()
 }
 
 func cloneModelParameters(params types.ModelParameters) (types.ModelParameters, error) {

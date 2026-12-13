@@ -4,7 +4,6 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -13,44 +12,9 @@ import (
 
 // retrieverEngineMapping maps RETRIEVE_DRIVER values to retriever engine configurations
 var retrieverEngineMapping = map[string][]RetrieverEngineParams{
-	"postgres": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: PostgresRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: PostgresRetrieverEngineType},
-	},
-	"elasticsearch_v7": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: ElasticsearchRetrieverEngineType},
-	},
-	"elasticsearch_v8": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: ElasticsearchRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: ElasticsearchRetrieverEngineType},
-	},
 	"qdrant": {
 		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: QdrantRetrieverEngineType},
 		{RetrieverType: VectorRetrieverType, RetrieverEngineType: QdrantRetrieverEngineType},
-	},
-	"milvus": {
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: MilvusRetrieverEngineType},
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: MilvusRetrieverEngineType},
-	},
-	"weaviate": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: WeaviateRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: WeaviateRetrieverEngineType},
-	},
-	"doris": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: DorisRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: DorisRetrieverEngineType},
-	},
-	"sqlite": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: SQLiteRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: SQLiteRetrieverEngineType},
-	},
-	"tencent_vectordb": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: TencentVectorDBRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: TencentVectorDBRetrieverEngineType},
-	},
-	"opensearch": {
-		{RetrieverType: KeywordsRetrieverType, RetrieverEngineType: OpenSearchRetrieverEngineType},
-		{RetrieverType: VectorRetrieverType, RetrieverEngineType: OpenSearchRetrieverEngineType},
 	},
 }
 
@@ -60,24 +24,9 @@ func GetRetrieverEngineMapping() map[string][]RetrieverEngineParams {
 	return retrieverEngineMapping
 }
 
-// GetDefaultRetrieverEngines returns the default retriever engines based on RETRIEVE_DRIVER env
+// GetDefaultRetrieverEngines enables both Qdrant retrieval modes.
 func GetDefaultRetrieverEngines() []RetrieverEngineParams {
-	result := []RetrieverEngineParams{}
-	seen := make(map[string]bool)
-
-	for _, driver := range strings.Split(os.Getenv("RETRIEVE_DRIVER"), ",") {
-		driver = strings.TrimSpace(driver)
-		if params, ok := retrieverEngineMapping[driver]; ok {
-			for _, p := range params {
-				key := string(p.RetrieverType) + ":" + string(p.RetrieverEngineType)
-				if !seen[key] {
-					seen[key] = true
-					result = append(result, p)
-				}
-			}
-		}
-	}
-	return result
+	return append([]RetrieverEngineParams(nil), retrieverEngineMapping["qdrant"]...)
 }
 
 // Tenant represents the tenant
@@ -100,7 +49,7 @@ type Tenant struct {
 	StorageUsed int64 `yaml:"storage_used"        json:"storage_used"        gorm:"default:0"`
 	// Parser engine config overrides (MinerU endpoint, API key, etc.). Used when parsing documents; overrides env.
 	ParserEngineConfig *ParserEngineConfig `yaml:"parser_engine_config" json:"parser_engine_config" gorm:"type:jsonb"`
-	// Storage engine config: parameters for Local, MinIO, COS. Used for document/file storage and docreader.
+	// Storage engine config: parameters for MinIO. Used for document/file storage and docreader.
 	StorageEngineConfig *StorageEngineConfig `yaml:"storage_engine_config" json:"storage_engine_config" gorm:"type:jsonb"`
 	// DefaultStorageBackendID is the workspace default concrete storage instance.
 	DefaultStorageBackendID *string `yaml:"default_storage_backend_id" json:"default_storage_backend_id,omitempty" gorm:"column:default_storage_backend_id;type:varchar(36)"`
@@ -378,23 +327,11 @@ func (c *ParserEngineConfig) Scan(value interface{}) error {
 	return json.Unmarshal(b, c)
 }
 
-// StorageEngineConfig holds tenant-level storage engine parameters for Local, MinIO, COS, TOS, S3, OSS, KS3, and OBS.
+// StorageEngineConfig holds tenant-level storage engine parameters for MinIO.
 // Knowledge bases select which provider to use; parameters are read from here.
 type StorageEngineConfig struct {
-	DefaultProvider string             `json:"default_provider"` // "local", "minio", "cos", "tos", "s3", "oss", "ks3", "obs"
-	Local           *LocalEngineConfig `json:"local,omitempty"`
+	DefaultProvider string             `json:"default_provider"`
 	MinIO           *MinIOEngineConfig `json:"minio,omitempty"`
-	COS             *COSEngineConfig   `json:"cos,omitempty"`
-	TOS             *TOSEngineConfig   `json:"tos,omitempty"`
-	S3              *S3EngineConfig    `json:"s3,omitempty"`
-	OSS             *OSSEngineConfig   `json:"oss,omitempty"`
-	KS3             *KS3EngineConfig   `json:"ks3,omitempty"`
-	OBS             *OBSEngineConfig   `json:"obs,omitempty"`
-}
-
-// LocalEngineConfig is for local file system storage (single-machine deployment only).
-type LocalEngineConfig struct {
-	PathPrefix string `json:"path_prefix"`
 }
 
 // MinIOEngineConfig is for MinIO/S3-compatible object storage.
@@ -407,76 +344,6 @@ type MinIOEngineConfig struct {
 	BucketName      string `json:"bucket_name"`
 	UseSSL          bool   `json:"use_ssl"`
 	PathPrefix      string `json:"path_prefix"`
-}
-
-// COSEngineConfig is for Tencent Cloud COS.
-type COSEngineConfig struct {
-	SecretID       string `json:"secret_id"`
-	SecretKey      string `json:"secret_key"`
-	Region         string `json:"region"`
-	BucketName     string `json:"bucket_name"`
-	AppID          string `json:"app_id"`
-	PathPrefix     string `json:"path_prefix"`
-	TempBucketName string `json:"temp_bucket_name"`
-	TempRegion     string `json:"temp_region"`
-}
-
-// TOSEngineConfig is for Volcengine TOS (火山引擎对象存储).
-type TOSEngineConfig struct {
-	Endpoint       string `json:"endpoint"`
-	Region         string `json:"region"`
-	AccessKey      string `json:"access_key"`
-	SecretKey      string `json:"secret_key"`
-	BucketName     string `json:"bucket_name"`
-	PathPrefix     string `json:"path_prefix"`
-	TempBucketName string `json:"temp_bucket_name"`
-	TempRegion     string `json:"temp_region"`
-}
-
-// S3EngineConfig is for AWS S3 and S3-compatible object storage.
-type S3EngineConfig struct {
-	Endpoint       string `json:"endpoint"`
-	Region         string `json:"region"`
-	AccessKey      string `json:"access_key"`
-	SecretKey      string `json:"secret_key"`
-	BucketName     string `json:"bucket_name"`
-	PathPrefix     string `json:"path_prefix"`
-	UseSSL         bool   `json:"use_ssl"`
-	ForcePathStyle bool   `json:"force_path_style"`
-}
-
-// OSSEngineConfig is for Alibaba Cloud OSS (对象存储服务).
-type OSSEngineConfig struct {
-	Endpoint       string `json:"endpoint"`
-	Region         string `json:"region"`
-	AccessKey      string `json:"access_key"`
-	SecretKey      string `json:"secret_key"`
-	BucketName     string `json:"bucket_name"`
-	PathPrefix     string `json:"path_prefix"`
-	UseTempBucket  bool   `json:"use_temp_bucket"`
-	TempBucketName string `json:"temp_bucket_name"`
-	TempRegion     string `json:"temp_region"`
-}
-
-// KS3EngineConfig is for Kingsoft Cloud KS3 object storage.
-type KS3EngineConfig struct {
-	Endpoint   string `json:"endpoint"`
-	Region     string `json:"region"`
-	AccessKey  string `json:"access_key"`
-	SecretKey  string `json:"secret_key"`
-	BucketName string `json:"bucket_name"`
-	PathPrefix string `json:"path_prefix"`
-}
-
-// OBSEngineConfig is for Huawei Cloud OBS (对象存储服务).
-type OBSEngineConfig struct {
-	Endpoint   string `json:"endpoint"`
-	Region     string `json:"region"`
-	AccessKey  string `json:"access_key"`
-	SecretKey  string `json:"secret_key"`
-	BucketName string `json:"bucket_name"`
-	PathPrefix string `json:"path_prefix"`
-	UseSSL     bool   `json:"use_ssl"`
 }
 
 // Value implements the driver.Valuer interface for StorageEngineConfig

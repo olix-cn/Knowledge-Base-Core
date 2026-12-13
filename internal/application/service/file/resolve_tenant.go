@@ -21,15 +21,15 @@ func ResolveTenantFileServiceWithFallback(
 	ctx context.Context,
 	logTag string,
 	tenant *types.Tenant,
-	backendID, provider, absDir string,
+	backendID, provider string,
 	storageResolver interfaces.StorageBackendResolver,
 	globalFileService interfaces.FileService,
 ) (fileSvc interfaces.FileService, resolvedProvider string, ok bool) {
 	var err error
 	if storageResolver != nil {
-		fileSvc, resolvedProvider, err = storageResolver.ResolveFileService(ctx, tenant, backendID, provider, absDir)
+		fileSvc, resolvedProvider, err = storageResolver.ResolveFileService(ctx, tenant, backendID, provider)
 	} else if tenant.StorageEngineConfig != nil {
-		fileSvc, resolvedProvider, err = NewFileServiceFromStorageConfig(provider, tenant.StorageEngineConfig, absDir)
+		fileSvc, resolvedProvider, err = NewFileServiceFromStorageConfig(provider, tenant.StorageEngineConfig)
 	} else {
 		err = http.ErrMissingFile
 	}
@@ -39,9 +39,9 @@ func ResolveTenantFileServiceWithFallback(
 
 	globalStorageType := strings.ToLower(strings.TrimSpace(os.Getenv("STORAGE_TYPE")))
 	if globalStorageType == "" {
-		globalStorageType = "local"
+		globalStorageType = "minio"
 	}
-	if provider == globalStorageType && globalFileService != nil {
+	if backendID == "" && provider == globalStorageType && globalFileService != nil {
 		logger.Warnf(
 			ctx,
 			"[Router] %s tenant storage config missing or invalid, fallback to global file "+

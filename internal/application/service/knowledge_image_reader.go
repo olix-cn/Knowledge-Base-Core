@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"knowledge-base-core/internal/logger"
@@ -68,11 +67,7 @@ func (r knowledgeImageReader) fileService(
 	if r.storageResolver == nil {
 		return r.fileSvc
 	}
-	baseDir := strings.TrimSpace(os.Getenv("LOCAL_STORAGE_BASE_DIR"))
-	logger.Infof(ctx,
-		"[ImageReader] resolving file service: tenant=%d provider=%q LOCAL_STORAGE_BASE_DIR=%q imageURL=%s",
-		tenantID, provider, baseDir, imageURL)
-	fileSvc, _, svcErr := r.storageResolver.ResolveFileService(ctx, tenant, backendID, provider, baseDir)
+	fileSvc, _, svcErr := r.storageResolver.ResolveFileService(ctx, tenant, backendID, provider)
 	if svcErr != nil {
 		logger.Warnf(ctx,
 			"[ImageReader] resolve file service failed (falling back to default): tenant=%d provider=%s err=%v",

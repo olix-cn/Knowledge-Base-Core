@@ -150,7 +150,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 
 	// Skip post-processing entirely when the knowledge has been cancelled
 	// by the user or marked for deletion. We must NOT enqueue summary /
-	// question / graph / wiki child tasks for an aborted knowledge. We
+	// question / wiki child tasks for an aborted knowledge. We
 	// MUST also close postSpan before returning, otherwise it stays in
 	// running state forever and the trace viewer shows an orange bar
 	// long after the user cancelled (the AbortAttempt sweep ran before
@@ -169,11 +169,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 	processOverrides, _ := knowledge.ProcessOverrides()
 	eff := ResolveProcessConfig(kb, processOverrides)
 
-	// 2. Fetch all text-like chunks. ListChunksByKnowledgeID is text-only by
-	//    design, which silently dropped the OCR / Caption chunks that
-	//    multimodal parsing adds for scanned PDFs — leaving graph extraction
-	//    with nothing but image-link placeholders. Ask the repository for the
-	//    exact chunk types we enrich instead.
+	// 2. Include OCR and captions for scanned pages.
 	chunks, err := s.chunkRepo.ListChunksByKnowledgeIDAndTypes(ctx, payload.TenantID, payload.KnowledgeID,
 		[]types.ChunkType{types.ChunkTypeText, types.ChunkTypeImageOCR, types.ChunkTypeImageCaption})
 	if err != nil {
@@ -218,9 +214,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 		kb.AutoTagConfig != nil && kb.AutoTagConfig.Enabled && len(textChunks) > 0
 	enqueuedAutoTag := false
 
-	// Question generation now fans out one subtask per plain text chunk
-	// (mirroring the graph-extract per-chunk pattern) so each chunk's LLM
-	// call retries / cancels / traces independently. We only target
+	// Question generation batches retry and cancel independently. We only target
 	// ChunkTypeText here — OCR / Caption chunks were never fed to question
 	// generation in the legacy whole-knowledge loop, so excluding them
 	// keeps behavior identical. Link-only text chunks (scanned PDF pages)
@@ -409,7 +403,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 		)
 	}
 
-	// 6. Schedule the Wiki trigger. The durable per-knowledge op already owns
+	// 5. Schedule the Wiki trigger. The durable per-knowledge op already owns
 	//    its finalizing slot because it was committed atomically with the state
 	//    transition above. A trigger failure is returned so the post-process
 	//    task retries only the trigger without double-accounting.
@@ -428,8 +422,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 
 	// Reconcile the seeded counter against what was actually enqueued.
 	// summary/question each own a counted slot that ONLY their own
-	// task drains; a slot whose task was never enqueued (graph indexing
-	// off, a transient enqueue/marshal failure, a nil enqueuer) has no owner
+	// task drains. A slot whose task was never enqueued has no owner
 	// and would otherwise strand the row in "finalizing". Release exactly the
 	// shortfall — each release is a clamped decrement that promotes the row to
 	// "completed" if it brings the counter to zero. Safe against fast workers:
@@ -488,7 +481,7 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 		return fmt.Errorf("enqueue wiki ingest trigger: %w", wikiEnqueueErr)
 	}
 	// Close the root span — the parse pipeline is done. Async
-	// downstream stages (summary/question/wiki/graph) record their
+	// downstream stages (summary/question/wiki) record their
 	// own spans independently; their finishing extends the trace's
 	// end-time but does not reopen the root. A late failure in one
 	// of those stages does not poison the parse result.
@@ -582,8 +575,7 @@ const postprocessQuestionGroupSpanName = "postprocess.question"
 // enqueueQuestionGenerationTasks fans out one TypeQuestionGeneration task per
 // batch of questionGenChunkBatchSize text chunks. Each task carries only chunk
 // ids (+ the adjacent boundary ids for context) — never the chunk content — so
-// the payload stays small and the worker reads fresh content at run time,
-// matching the ExtractChunkPayload precedent.
+// the payload stays small and the worker reads fresh content at run time.
 //
 // Returns the number of batch tasks successfully enqueued. A failed
 // marshal/enqueue is logged and skipped; the caller's reconciliation
@@ -665,8 +657,7 @@ func (s *KnowledgePostProcessService) enqueueQuestionGenerationTasks(
 }
 
 // chunkHasExtractableText reports whether a chunk still contains prose once
-// markdown images and <image> wrappers are removed, i.e. whether graph
-// extraction (or question generation) can find entities in it.
+// markdown images and <image> wrappers are removed.
 func chunkHasExtractableText(content string) bool {
 	return extractRealText(docparser.StripMarkdownImages(content)) != ""
 }

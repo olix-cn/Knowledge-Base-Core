@@ -15,7 +15,7 @@ func TestEngineAwareNormalizer_KeywordPassthrough(t *testing.T) {
 	for _, s := range cases {
 		// Any keyword retriever, any engine — must be identity.
 		got := n.Normalize(context.Background(), s, types.KeywordsRetrieverType,
-			types.ElasticsearchRetrieverEngineType)
+			types.RetrieverEngineType("elasticsearch"))
 		if got != s {
 			// math.IsNaN special handling for the Inf case.
 			if math.IsInf(s, 1) && math.IsInf(got, 1) {
@@ -45,7 +45,7 @@ func TestEngineAwareNormalizer_MilvusIsCosine(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got := n.Normalize(context.Background(), tc.score,
-			types.VectorRetrieverType, types.MilvusRetrieverEngineType)
+			types.VectorRetrieverType, types.RetrieverEngineType("milvus"))
 		if math.Abs(got-tc.want) > 1e-9 {
 			t.Fatalf("milvus score=%v: want %v, got %v", tc.score, tc.want, got)
 		}
@@ -83,16 +83,16 @@ func TestEngineAwareNormalizer_UnitInterval(t *testing.T) {
 		{1.5, 1},
 	}
 	for _, engine := range []types.RetrieverEngineType{
-		types.ElasticsearchRetrieverEngineType,
-		types.ElasticFaissRetrieverEngineType,
-		types.OpenSearchRetrieverEngineType,
-		types.WeaviateRetrieverEngineType,
-		types.PostgresRetrieverEngineType,
-		types.SQLiteRetrieverEngineType,
+		types.RetrieverEngineType("elasticsearch"),
+		types.RetrieverEngineType("elasticfaiss"),
+		types.RetrieverEngineType("opensearch"),
+		types.RetrieverEngineType("weaviate"),
+		types.RetrieverEngineType("postgres"),
+		types.RetrieverEngineType("sqlite"),
 		types.QdrantRetrieverEngineType,
-		types.InfinityRetrieverEngineType,
-		types.TencentVectorDBRetrieverEngineType,
-		types.DorisRetrieverEngineType,
+		types.RetrieverEngineType("infinity"),
+		types.RetrieverEngineType("tencent_vectordb"),
+		types.RetrieverEngineType("doris"),
 	} {
 		for _, tc := range cases {
 			got := n.Normalize(context.Background(), tc.score,
@@ -142,7 +142,7 @@ func TestEngineAwareNormalizer_ElasticsearchCosinePassthrough(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := n.Normalize(context.Background(), tc.score,
-				types.VectorRetrieverType, types.ElasticsearchRetrieverEngineType)
+				types.VectorRetrieverType, types.RetrieverEngineType("elasticsearch"))
 			if math.Abs(got-tc.want) > 1e-9 {
 				t.Fatalf("elasticsearch score=%v: want %v, got %v",
 					tc.score, tc.want, got)
@@ -187,7 +187,7 @@ func TestEngineAwareNormalizer_OpenSearchCosinePassthrough(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := n.Normalize(context.Background(), tc.score,
-				types.VectorRetrieverType, types.OpenSearchRetrieverEngineType)
+				types.VectorRetrieverType, types.RetrieverEngineType("opensearch"))
 			if math.Abs(got-tc.want) > 1e-9 {
 				t.Fatalf("opensearch score=%v: want %v, got %v",
 					tc.score, tc.want, got)
@@ -203,7 +203,7 @@ func TestEngineAwareNormalizer_OpenSearchKeywordPassthrough(t *testing.T) {
 	// values — they MUST pass through unchanged so the service-layer
 	// RRF rank-based fusion handles the scale-mixed combination.
 	got := n.Normalize(context.Background(), 12.7,
-		types.KeywordsRetrieverType, types.OpenSearchRetrieverEngineType)
+		types.KeywordsRetrieverType, types.RetrieverEngineType("opensearch"))
 	if got != 12.7 {
 		t.Fatalf("opensearch keyword passthrough: want 12.7, got %v", got)
 	}
@@ -220,7 +220,7 @@ func TestEngineAwareNormalizer_OpenSearchNilCtx_DoesNotPanic(t *testing.T) {
 	}()
 	_ = EngineAwareNormalizer{}.Normalize(
 		nil, 1.0, types.VectorRetrieverType,
-		types.OpenSearchRetrieverEngineType,
+		types.RetrieverEngineType("opensearch"),
 	)
 }
 
@@ -261,25 +261,25 @@ func TestEngineAwareNormalizer_NaNAndInf(t *testing.T) {
 	n := EngineAwareNormalizer{}
 	// NaN → 0 (so SortFunc does not get a comparator-poisoning value).
 	got := n.Normalize(context.Background(), math.NaN(),
-		types.VectorRetrieverType, types.PostgresRetrieverEngineType)
+		types.VectorRetrieverType, types.RetrieverEngineType("postgres"))
 	if got != 0 {
 		t.Fatalf("NaN clamp: want 0, got %v", got)
 	}
 	// +Inf → 1.
 	got = n.Normalize(context.Background(), math.Inf(1),
-		types.VectorRetrieverType, types.PostgresRetrieverEngineType)
+		types.VectorRetrieverType, types.RetrieverEngineType("postgres"))
 	if got != 1 {
 		t.Fatalf("+Inf clamp: want 1, got %v", got)
 	}
 	// -Inf → 0.
 	got = n.Normalize(context.Background(), math.Inf(-1),
-		types.VectorRetrieverType, types.PostgresRetrieverEngineType)
+		types.VectorRetrieverType, types.RetrieverEngineType("postgres"))
 	if got != 0 {
 		t.Fatalf("-Inf clamp: want 0, got %v", got)
 	}
 	// NaN through cosine formula too.
 	got = n.Normalize(context.Background(), math.NaN(),
-		types.VectorRetrieverType, types.ElasticsearchRetrieverEngineType)
+		types.VectorRetrieverType, types.RetrieverEngineType("elasticsearch"))
 	if got != 0 {
 		t.Fatalf("NaN cosine: want 0, got %v", got)
 	}

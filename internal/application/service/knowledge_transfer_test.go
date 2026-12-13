@@ -72,7 +72,6 @@ func TestMoveBatchPreflightHasNoPartialMutations(t *testing.T) {
 			require.Equal(t, "kb", row.KnowledgeBaseID)
 			require.Empty(t, row.Metadata)
 			require.Zero(t, f.chunkRepo.writes)
-			require.Zero(t, f.graph.calls)
 		})
 	}
 }
@@ -212,7 +211,6 @@ func TestMoveReparseRetryOnlyReenqueuesAndAccountsOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "other", row.KnowledgeBaseID)
 	require.Zero(t, row.StorageSize)
-	cleanupCalls := f.graph.calls
 	var tenant types.Tenant
 	require.NoError(t, f.db.First(&tenant, 7).Error)
 	require.Zero(t, tenant.StorageUsed)
@@ -223,7 +221,6 @@ func TestMoveReparseRetryOnlyReenqueuesAndAccountsOnce(t *testing.T) {
 	require.NoError(t, f.repo.UpdateKnowledge(f.ctx, row))
 	queue.fail = false
 	require.NoError(t, f.svc.ProcessKnowledgeMove(context.Background(), task))
-	require.Equal(t, cleanupCalls, f.graph.calls)
 	require.Len(t, queue.ids, 2)
 	require.Equal(t, queue.ids[0], queue.ids[1])
 	require.NoError(t, f.db.First(&tenant, 7).Error)
@@ -354,7 +351,6 @@ func TestProcessingTasksRejectOldKnowledgeBaseAfterMove(t *testing.T) {
 			}
 			require.ErrorIs(t, err, asynq.SkipRetry)
 			require.Zero(t, f.repo.writes)
-			require.Zero(t, f.graph.calls)
 		})
 	}
 }
@@ -417,7 +413,6 @@ func TestProcessingCannotEnterClaimedMoveBeforeKBBindingChanges(t *testing.T) {
 		asynq.SkipRetry,
 	)
 	require.Zero(t, f.repo.writes)
-	require.Zero(t, f.graph.calls)
 }
 
 func TestAdmissionProgressCannotOverwriteFinishedWorker(t *testing.T) {
@@ -711,7 +706,7 @@ func TestLiteTransferHonorsSyncExecutorRetryMetadata(t *testing.T) {
 	cf.svc.kbService = NewKnowledgeBaseService(
 		repository.NewKnowledgeBaseRepository(cf.db), cf.repo, cf.chunkRepo,
 		nil, nil, nil, nil, cf.tenants, cf.files,
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
 	)
 	cloneFault := &cloneFaultChunks{ChunkRepository: cf.chunkRepo, fail: true}
 	cf.svc.chunkRepo = cloneFault

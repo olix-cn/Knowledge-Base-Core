@@ -29,7 +29,7 @@ func TestDeleteTaskMovingConflictStopsRetries(t *testing.T) {
 	require.ErrorContains(t, err, "unfinished move")
 	require.Equal(t, beforeWrites, f.repo.writes)
 	require.Zero(t, f.chunkRepo.writes)
-	require.Zero(t, f.graph.calls)
+
 }
 
 func TestDeleteWikiRemovesEveryChunkType(t *testing.T) {
@@ -102,7 +102,7 @@ func TestCleanupStopsBeforeSideEffectsWhenKBUnavailable(t *testing.T) {
 				require.ErrorIs(t, err, lookup.err)
 			}
 			require.Zero(t, f.chunkRepo.writes)
-			require.Zero(t, f.graph.calls)
+
 			require.Empty(t, f.files.deleted)
 			require.Empty(t, f.tenants.adjustments)
 		})
@@ -129,7 +129,7 @@ func TestMoveReparseKBLookupFailurePreservesSourceCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "moving", state.Phase)
 	require.Zero(t, f.chunkRepo.writes)
-	require.Zero(t, f.graph.calls)
+
 }
 
 func TestRemoveSourceRefHandlesTitledAndPaddedRefs(t *testing.T) {

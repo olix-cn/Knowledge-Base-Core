@@ -44,19 +44,3 @@ spec:
 {{- end }}
 
 {{/* Data Files PVC */}}
-{{- if and .Values.dataFiles.persistence.enabled (not .Values.dataFiles.persistence.existingClaim) }}
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ include "knowledge-base-core.fullname" . }}-data-files
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "knowledge-base-core.componentLabels" (dict "component" "storage" "context" .) | nindent 4 }}
-spec:
-  accessModes:
-    {{- toYaml (.Values.dataFiles.persistence.accessModes | default (list "ReadWriteOnce")) | nindent 4 }}
-  resources:
-    requests:
-      storage: {{ .Values.dataFiles.persistence.size }}
-  {{- include "knowledge-base-core.storageClass" . | nindent 2 }}
-{{- end }}

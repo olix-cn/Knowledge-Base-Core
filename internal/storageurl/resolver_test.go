@@ -58,7 +58,7 @@ type resolverStorageService struct {
 func (s *resolverStorageService) ResolveFileService(
 	ctx context.Context,
 	tenant *types.Tenant,
-	backendID, provider, _ string,
+	backendID, provider string,
 ) (interfaces.FileService, string, error) {
 	return s.resolve(ctx, tenant, backendID, provider)
 }
