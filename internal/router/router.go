@@ -1,21 +1,28 @@
 package router
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/dig"
+	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/config"
 	"knowledge-base-core/internal/handler"
 	"knowledge-base-core/internal/middleware"
 	"knowledge-base-core/internal/storageurl"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
 
 type RouterParams struct {
 	dig.In
+	Usage      *repository.KBUsage
+	Operations *repository.SourceOperations
+	Redis      *redis.Client
+	Reader     interfaces.DocumentReader
+	Inspector  interfaces.TaskInspector
 
 	Config                *config.Config
 	Tenants               interfaces.TenantService
@@ -26,7 +33,6 @@ type RouterParams struct {
 	Chunks                interfaces.ChunkService
 	WikiService           interfaces.WikiPageService
 	Models                interfaces.ModelService
-	GraphRepository       interfaces.RetrieveGraphRepository
 	Files                 interfaces.FileService
 	Storage               interfaces.StorageBackendResolver
 	Resources             interfaces.ResourceCatalog
@@ -36,7 +42,6 @@ type RouterParams struct {
 	ChunkHandler          *handler.ChunkHandler
 	FAQHandler            *handler.FAQHandler
 	TagHandler            *handler.TagHandler
-	GraphHandler          *handler.GraphSearchHandler
 	WikiHandler           *handler.WikiPageHandler
 	ModelHandler          *handler.ModelHandler
 	ModelCredentials      *handler.ModelCredentialsHandler
@@ -61,11 +66,18 @@ func NewRouter(p RouterParams) *gin.Engine {
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
+	r.GET("/ready", readiness(p))
 
 	g := newRBACGuards(p.Config, p.KBHandler, p.KnowledgeHandler, p.ChunkHandler, p.WikiHandler,
 		p.KnowledgeBases, p.Knowledge, p.Chunks, nil, nil)
 	keyAuth := middleware.RequireServiceKey(p.Tenants, p.Keys)
-	v1 := r.Group("/api/v1", keyAuth, langfuse.GinMiddleware(),
+	r.Use(func(c *gin.Context) {
+		if p.Usage != nil {
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), types.UsageRecorderContextKey, p.Usage))
+		}
+		c.Next()
+	})
+	v1 := r.Group("/api/v1", keyAuth, handler.OperationStore(p.Operations),
 		middleware.AuditServiceProvider(p.Audit), g.apiKeyAuthorizer.Middleware())
 	// File references must remain revocable through the knowledge API.
 	v1.Use(func(c *gin.Context) {
@@ -83,29 +95,36 @@ func NewRouter(p RouterParams) *gin.Engine {
 
 	RegisterKnowledgeBaseRoutes(v1, p.KBHandler, g)
 	RegisterKnowledgeRoutes(v1, p.KnowledgeHandler, g)
+	g.apiKeyRoute(v1, http.MethodGet, "/operations/:id", apiKeyIngest(apiKeyFullAccess()), p.KnowledgeHandler.GetSourceOperation)
 	RegisterChunkRoutes(v1, p.ChunkHandler, g)
 	RegisterFAQRoutes(v1, p.FAQHandler, g)
 	RegisterKnowledgeTagRoutes(v1, p.TagHandler, g)
-	RegisterGraphSearchRoutes(v1, p.GraphHandler, g)
 	RegisterWikiPageRoutes(v1, p.WikiHandler, g)
 	RegisterImageAttrRoutes(v1, p.KBHandler, g)
 	RegisterKnowledgeBaseActivityRoutes(v1, p.AuditHandler, g)
-	RegisterChunkerDebugRoutes(v1, g)
+	if ModuleEnabled("CHUNK_PREVIEW") {
+		RegisterChunkerDebugRoutes(v1, g)
+	}
 	serveKBScopedFiles(v1, g, p.Tenants, p.Files, p.Storage, p.Resources)
 	g.apiKeyRoute(v1, http.MethodPost, "/knowledge-search", apiKeyRetrieve(apiKeyFullAccess()), p.SearchHandler.Search)
-	knowledgeTools := handler.KnowledgeTools{Bases: p.KnowledgeBases, Documents: p.Knowledge,
-		Chunks: p.Chunks, Models: p.Models, Wiki: p.WikiService, Graph: p.GraphRepository}
-	g.apiKeyRoute(v1, http.MethodPost, "/knowledge-tools/:tool", apiKeyRetrieve(apiKeyFullAccess()), knowledgeTools.Run)
-	g.apiKeyRoute(v1, http.MethodPost, "/knowledge-wiki-issues", apiKeyIngest(apiKeyFullAccess()), knowledgeTools.FlagWikiIssue)
+	if ModuleEnabled("AGENT_TOOLS") {
+		knowledgeTools := handler.KnowledgeTools{Bases: p.KnowledgeBases, Documents: p.Knowledge,
+			Chunks: p.Chunks, Models: p.Models, Wiki: p.WikiService}
+		g.apiKeyRoute(v1, http.MethodPost, "/knowledge-tools/:tool", apiKeyRetrieve(apiKeyFullAccess()), knowledgeTools.Run)
+		g.apiKeyRoute(v1, http.MethodPost, "/knowledge-wiki-issues", apiKeyIngest(apiKeyFullAccess()), knowledgeTools.FlagWikiIssue)
+	}
 
 	RegisterModelRoutes(v1, p.ModelHandler, p.ModelCredentials, g)
-	RegisterInitializationRoutes(v1, p.Initialization, g)
+	if ModuleEnabled("INITIALIZATION") {
+		RegisterInitializationRoutes(v1, p.Initialization, g)
+	}
 	RegisterVectorStoreRoutes(v1, p.VectorStores, g)
 	RegisterStorageBackendRoutes(v1, p.StorageBackends, g)
 	RegisterDataSourceRoutes(v1, p.DataSources, p.DataSourceCredentials, g)
 	g.apiKeyRoute(v1, http.MethodGet, "/tenants/kv/:key", apiKeyManageTenantSettings(apiKeyFullAccess()), p.TenantSettings.GetTenantKV)
 	g.apiKeyRoute(v1, http.MethodPut, "/tenants/kv/:key", apiKeyManageTenantSettings(apiKeyFullAccess()), p.TenantSettings.UpdateTenantKV)
 	registerOperations(v1, p.System, p.AuditHandler, g)
+	g.apiKeyRoute(v1, http.MethodGet, "/system/admin/runtime/metrics", apiKeyPlatform(types.APIKeyCapabilitySystemRuntimeRead, types.APIKeyCapabilitySystemRuntimeManage), runtimeMetrics(p))
 	g.assertAPIKeyPoliciesMatchRoutes(r)
 	return r
 }

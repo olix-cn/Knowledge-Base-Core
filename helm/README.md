@@ -174,7 +174,6 @@ Optional Service name overrides preserve the following defaults:
 | `postgresql.service.name` | `postgres` |
 | `redis.service.name` | `redis` |
 | `docreader.service.name` | `docreader` |
-| `neo4j.service.name` | `neo4j` (when enabled) |
 
 For example, save this as `service-names.yaml`:
 
@@ -183,7 +182,6 @@ app:        {service: {name: knowledge-base-core-app}}
 postgresql: {service: {name: knowledge-base-core-postgres}}
 redis:      {service: {name: knowledge-base-core-redis}}
 docreader:  {service: {name: knowledge-base-core-docreader}}
-neo4j:      {service: {name: knowledge-base-core-neo4j}}
 ```
 
 Pass `-f service-names.yaml` alongside your other values. Names must be valid
@@ -297,12 +295,8 @@ pre-existing Service name does not automatically transfer its ownership to Helm.
 
 ### Optional Components
 
-The chart can provision Neo4j. For MinIO and alternative vector stores, deploy
+For MinIO and alternative vector stores, deploy
 the service separately and configure the App to use it.
-
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `neo4j.enabled` | Enable Neo4j (GraphRAG) | `false` |
 
 ## Security Best Practices
 

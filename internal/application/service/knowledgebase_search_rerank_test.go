@@ -37,11 +37,13 @@ func (r *scoredReranker) GetModelID() string   { return "scored" }
 // stubModelService's model lookups.
 type rerankModelService struct {
 	stubModelService
+	loads    int
 	reranker rerank.Reranker
 	loadErr  error
 }
 
 func (s *rerankModelService) GetRerankModel(context.Context, string) (rerank.Reranker, error) {
+	s.loads++
 	return s.reranker, s.loadErr
 }
 

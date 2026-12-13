@@ -14,7 +14,7 @@ import "time"
 //     UI shows them as collapsible children.
 //   - SpanKindGeneration — a SubSpan that wraps an LLM/VLM call. Same UI
 //     treatment as SubSpan but tagged so we can stitch
-//     to the matching Langfuse generation.
+//     to the matching model call.
 const (
 	SpanKindRoot       = "root"
 	SpanKindStage      = "stage"

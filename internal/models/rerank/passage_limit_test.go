@@ -27,7 +27,7 @@ func TestMaxPassageRunesFromSettings(t *testing.T) {
 		r := newWrapped(&fakeProtocol{}, tc.settings)
 		assert.Equal(t, tc.want, r.MaxPassageRunes(tc.query), tc.name)
 		// Wrappers must not hide the limit.
-		for _, wrapped := range []Reranker{&debugReranker{inner: r}, &langfuseReranker{inner: r}} {
+		for _, wrapped := range []Reranker{&debugReranker{inner: r}, r} {
 			assert.Equal(t, tc.want, MaxPassageRunes(wrapped, tc.query), tc.name+" via %T", wrapped)
 		}
 	}

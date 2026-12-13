@@ -11,7 +11,6 @@ import (
 	"github.com/robfig/cron/v3"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/runtime"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -222,7 +221,6 @@ func (s *Scheduler) triggerSync(dataSourceID string, tenantID uint64) {
 		ForceFull:    false,
 		Trigger:      "schedule",
 	}
-	langfuse.InjectTracing(ctx, payload)
 	payloadJSON, _ := json.Marshal(payload)
 	task := asynq.NewTask(types.TypeDataSourceSync, payloadJSON)
 

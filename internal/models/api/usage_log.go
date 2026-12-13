@@ -8,10 +8,27 @@ import (
 	"knowledge-base-core/internal/types"
 )
 
-// LogUsage emits the standard "[LLM Usage]" line shared by every Chat
-// implementation. It is a no-op when usage is nil so callers can pass through
-// optional usage blocks without guarding at each call site.
+// ProviderUsage normalizes non-chat responses. Some services only report
+// a total; keep their input/output split unknown rather than estimating it.
+type ProviderUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	InputTokens      int `json:"input_tokens"`
+	OutputTokens     int `json:"output_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+func (u ProviderUsage) Record(ctx context.Context, kind, model string) {
+	types.RecordModelUsage(ctx, kind, model, &types.TokenUsage{
+		PromptTokens:     max(u.InputTokens, u.PromptTokens),
+		CompletionTokens: max(u.OutputTokens, u.CompletionTokens),
+		TotalTokens:      u.TotalTokens,
+	})
+}
+
+// LogUsage is called once for the final response, including streamed calls.
 func LogUsage(ctx context.Context, model string, u *types.TokenUsage) {
+	types.RecordModelUsage(ctx, "chat", model, u)
 	if u == nil {
 		return
 	}

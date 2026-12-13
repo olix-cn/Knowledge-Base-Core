@@ -65,8 +65,9 @@ func (r *documentKnowledgeSpy) DeleteKnowledgeList(ctx context.Context, tenant u
 
 type documentChunkSpy struct {
 	interfaces.ChunkRepository
-	writes   int
-	imageErr error
+	deleteErr error
+	writes    int
+	imageErr  error
 }
 
 func (r *documentChunkSpy) CreateChunks(ctx context.Context, chunks []*types.Chunk) error {
@@ -96,6 +97,9 @@ func (r *documentChunkSpy) DeleteChunk(ctx context.Context, tenant uint64, id st
 
 func (r *documentChunkSpy) DeleteByKnowledgeList(ctx context.Context, tenant uint64, ids []string) error {
 	r.writes++
+	if r.deleteErr != nil {
+		return r.deleteErr
+	}
 	return r.ChunkRepository.DeleteByKnowledgeList(ctx, tenant, ids)
 }
 
@@ -484,26 +488,26 @@ func TestDeleteTaskRetriesAfterPartialCleanupAndAlreadyDeletedRows(t *testing.T)
 			KnowledgeIDs:    []string{"doc", "doc", "already-gone"},
 		},
 	)
-	f.graph.err = errors.New("graph unavailable")
+	f.chunkRepo.deleteErr = errors.New("chunk store unavailable")
 	err := f.svc.ProcessKnowledgeListDelete(context.Background(), task)
-	require.ErrorContains(t, err, "graph unavailable")
+	require.ErrorContains(t, err, "chunk store unavailable")
 	require.NotErrorIs(t, err, asynq.SkipRetry)
 	row, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc")
 	require.NoError(t, err)
 	require.Equal(t, types.ParseStatusDeleting, row.ParseStatus)
 	require.Empty(t, f.files.deleted)
 	require.Empty(t, f.tenants.adjustments)
-	f.graph.err = nil
+	f.chunkRepo.deleteErr = nil
 	f.files.beforeDelete = func() { _, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc"); require.Error(t, err) }
 	require.NoError(t, f.svc.ProcessKnowledgeListDelete(context.Background(), task))
 	require.Equal(t, []string{"local://doc"}, f.files.deleted)
 	require.Equal(t, []int64{-5}, f.tenants.adjustments)
 	// A completed task does not need live KB metadata or current user grants.
 	delete(f.kbs.values, "kb")
-	writes, calls := f.repo.writes, f.graph.calls
+	writes, calls := f.repo.writes, f.chunkRepo.writes
 	require.NoError(t, f.svc.ProcessKnowledgeListDelete(context.Background(), task))
 	require.Equal(t, writes, f.repo.writes)
-	require.Equal(t, calls, f.graph.calls)
+	require.Equal(t, calls, f.chunkRepo.writes)
 }
 
 func TestKnowledgeCleanupScopeCannotAuthorizeGeneralWritesOrExtraIDs(t *testing.T) {

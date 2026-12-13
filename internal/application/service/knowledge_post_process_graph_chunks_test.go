@@ -43,31 +43,6 @@ func TestChunkHasExtractableText(t *testing.T) {
 	}
 }
 
-func TestSelectGraphChunks(t *testing.T) {
-	chunks := []*types.Chunk{
-		{ID: "text-link", ChunkType: types.ChunkTypeText, Content: "![page_1.jpg](resource://abc)"},
-		{ID: "ocr-scanned", ChunkType: types.ChunkTypeImageOCR, ParentChunkID: "text-link", Content: "第1章 総則"},
-		{
-			ID: "cap-scanned", ChunkType: types.ChunkTypeImageCaption,
-			ParentChunkID: "text-link", Content: "a scanned page of printed text",
-		},
-		{ID: "text-prose", ChunkType: types.ChunkTypeText, Content: "Contract between Alice and Bob."},
-		{ID: "ocr-figure", ChunkType: types.ChunkTypeImageOCR, ParentChunkID: "text-prose", Content: "ACME logo"},
-		{
-			ID: "text-title-paren", ChunkType: types.ChunkTypeText,
-			Content: `![a](images/a.png "阶段 1) 结果")`,
-		},
-		{ID: "ocr-orphan", ChunkType: types.ChunkTypeImageOCR, Content: "standalone OCR"},
-	}
-
-	got := selectGraphChunks(chunks)
-	gotIDs := make([]string, len(got))
-	for i, c := range got {
-		gotIDs[i] = c.ID
-	}
-	assert.Equal(t, []string{"ocr-scanned", "text-prose", "ocr-orphan"}, gotIDs)
-}
-
 func TestWikiIngestKeepsScannedPageOCR(t *testing.T) {
 	page := func(page int) types.SourceLocators {
 		return types.SourceLocators{{Type: types.SourceLocatorPDF, Page: page}}
@@ -176,8 +151,7 @@ func TestWikiIngestKeepsScannedPageOCR(t *testing.T) {
 	}
 }
 
-func TestKnowledgePostProcessGraphEnqueueSelection(t *testing.T) {
-	t.Setenv("NEO4J_ENABLE", "true")
+func TestKnowledgePostProcessDoesNotEnqueueLegacyGraph(t *testing.T) {
 
 	const knowledgeID = "knowledge-graph-ocr"
 	const kbID = "kb-graph"
@@ -231,11 +205,34 @@ func TestKnowledgePostProcessGraphEnqueueSelection(t *testing.T) {
 	err = service.Handle(context.Background(), asynq.NewTask(types.TypeKnowledgePostProcess, payload))
 	require.NoError(t, err)
 
-	assert.Equal(t, []string{"ocr-scanned", "text-prose"}, queue.extractChunkIDs)
+	assert.Empty(t, queue.extractChunkIDs)
 	assert.Equal(t, []string{
 		types.TypeSummaryGeneration,
-		types.TypeChunkExtract,
-		types.TypeChunkExtract,
 	}, queue.taskTypes)
-	assert.Equal(t, 3, repo.expectedSubtasks, "summary plus two graph extract slots")
+	assert.Equal(t, 1, repo.expectedSubtasks, "only summary work is scheduled")
+}
+
+func TestSelectWikiSourceChunks(t *testing.T) {
+	chunks := []*types.Chunk{
+		{ID: "text-link", ChunkType: types.ChunkTypeText, Content: "![page_1.jpg](resource://abc)"},
+		{ID: "ocr-scanned", ChunkType: types.ChunkTypeImageOCR, ParentChunkID: "text-link", Content: "第1章 総則"},
+		{
+			ID: "cap-scanned", ChunkType: types.ChunkTypeImageCaption,
+			ParentChunkID: "text-link", Content: "a scanned page of printed text",
+		},
+		{ID: "text-prose", ChunkType: types.ChunkTypeText, Content: "Contract between Alice and Bob."},
+		{ID: "ocr-figure", ChunkType: types.ChunkTypeImageOCR, ParentChunkID: "text-prose", Content: "ACME logo"},
+		{
+			ID: "text-title-paren", ChunkType: types.ChunkTypeText,
+			Content: `![a](images/a.png "阶段 1) 结果")`,
+		},
+		{ID: "ocr-orphan", ChunkType: types.ChunkTypeImageOCR, Content: "standalone OCR"},
+	}
+
+	got := selectWikiSourceChunks(chunks)
+	gotIDs := make([]string, len(got))
+	for i, c := range got {
+		gotIDs[i] = c.ID
+	}
+	assert.Equal(t, []string{"ocr-scanned", "text-prose", "ocr-orphan"}, gotIDs)
 }

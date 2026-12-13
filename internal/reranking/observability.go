@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"knowledge-base-core/internal/logger"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 )
 
@@ -17,13 +16,6 @@ func recordSelection(ctx context.Context, input []*types.SearchResult, res *Resu
 	out := summarizeSelection(input, res, opts, scoredAsImage)
 	const name = "diagnostics.rerank.selection"
 	logger.GetLogger(ctx).WithFields(logger.Fields(out)).Info(name)
-	_, span := langfuse.GetManager().StartSpan(ctx, langfuse.SpanOptions{
-		Name: name,
-		Metadata: map[string]interface{}{
-			"observation_kind": "diagnostic", "sample_scope": "image_vectors",
-		},
-	})
-	span.Finish(out, nil, nil)
 }
 
 func summarizeSelection(input []*types.SearchResult, res *Result, opts Options,

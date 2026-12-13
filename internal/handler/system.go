@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/application/service"
 	"knowledge-base-core/internal/application/service/file"
@@ -39,7 +38,6 @@ type runtimeKnowledgeCanceller interface {
 type SystemHandler struct {
 	documentProgress *service.DocumentProgressService
 	cfg              *config.Config
-	neo4jDriver      neo4j.Driver
 	documentReader   interfaces.DocumentReader
 	tenantSvc        interfaces.TenantService
 	systemSettingSvc interfaces.SystemSettingService
@@ -64,13 +62,13 @@ type SystemHandler struct {
 }
 
 // NewSystemHandler creates a new system handler
-func NewSystemHandler(cfg *config.Config, graph neo4j.Driver, reader interfaces.DocumentReader,
+func NewSystemHandler(cfg *config.Config, reader interfaces.DocumentReader,
 	tenants interfaces.TenantService, settings interfaces.SystemSettingService, audit interfaces.AuditLogService,
 	tasks interfaces.TaskInspector, knowledge interfaces.KnowledgeService, storage interfaces.StorageBackendRepository,
 	progress *service.DocumentProgressService,
 ) *SystemHandler {
 	return &SystemHandler{
-		cfg: cfg, neo4jDriver: graph, documentReader: reader, tenantSvc: tenants,
+		cfg: cfg, documentReader: reader, tenantSvc: tenants,
 		systemSettingSvc: settings, auditSvc: audit, taskInspector: tasks, knowledgeSvc: knowledge,
 		storageBackendRepo: storage, documentProgress: progress,
 	}
@@ -127,19 +125,18 @@ func (h *SystemHandler) emitAdminAudit(
 
 // GetSystemInfoResponse defines the response structure for system info
 type GetSystemInfoResponse struct {
-	Version             string `json:"version" extensions:"x-agent"`
-	Edition             string `json:"edition" extensions:"x-agent"`
-	CommitID            string `json:"commit_id,omitempty" extensions:"x-agent"`
-	BuildTime           string `json:"build_time,omitempty" extensions:"x-agent"`
-	GoVersion           string `json:"go_version,omitempty" extensions:"x-agent"`
-	DocReaderVersion    string `json:"docreader_version,omitempty" extensions:"x-agent"`
-	DocReaderCommitID   string `json:"docreader_commit_id,omitempty" extensions:"x-agent"`
-	KeywordIndexEngine  string `json:"keyword_index_engine,omitempty" extensions:"x-agent"`
-	VectorStoreEngine   string `json:"vector_store_engine,omitempty" extensions:"x-agent"`
-	GraphDatabaseEngine string `json:"graph_database_engine,omitempty" extensions:"x-agent"`
-	MinioEnabled        bool   `json:"minio_enabled,omitempty" extensions:"x-agent"`
-	DBVersion           string `json:"db_version,omitempty" extensions:"x-agent"`
-	DBMigrationFailed   bool   `json:"db_migration_failed" extensions:"x-agent"`
+	Version            string `json:"version" extensions:"x-agent"`
+	Edition            string `json:"edition" extensions:"x-agent"`
+	CommitID           string `json:"commit_id,omitempty" extensions:"x-agent"`
+	BuildTime          string `json:"build_time,omitempty" extensions:"x-agent"`
+	GoVersion          string `json:"go_version,omitempty" extensions:"x-agent"`
+	DocReaderVersion   string `json:"docreader_version,omitempty" extensions:"x-agent"`
+	DocReaderCommitID  string `json:"docreader_commit_id,omitempty" extensions:"x-agent"`
+	KeywordIndexEngine string `json:"keyword_index_engine,omitempty" extensions:"x-agent"`
+	VectorStoreEngine  string `json:"vector_store_engine,omitempty" extensions:"x-agent"`
+	MinioEnabled       bool   `json:"minio_enabled,omitempty" extensions:"x-agent"`
+	DBVersion          string `json:"db_version,omitempty" extensions:"x-agent"`
+	DBMigrationFailed  bool   `json:"db_migration_failed" extensions:"x-agent"`
 	// DBMigrationError carries the human-readable error message recorded when
 	// the most recent startup migration attempt failed. Empty when migrations
 	// succeeded; non-empty values let the frontend surface a troubleshooting
@@ -178,9 +175,6 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 
 	// Get vector store engine from config or RETRIEVE_DRIVER
 	vectorStoreEngine := h.getVectorStoreEngine()
-
-	// Get graph database engine from NEO4J_ENABLE
-	graphDatabaseEngine := h.getGraphDatabaseEngine()
 
 	// Get MinIO enabled status
 	minioEnabled := h.isMinioConfigured(c)
@@ -223,22 +217,21 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 	}
 
 	response := GetSystemInfoResponse{
-		Version:             Version,
-		Edition:             Edition,
-		CommitID:            CommitID,
-		BuildTime:           BuildTime,
-		GoVersion:           GoVersion,
-		DocReaderVersion:    docReaderVersion,
-		DocReaderCommitID:   docReaderCommitID,
-		KeywordIndexEngine:  keywordIndexEngine,
-		VectorStoreEngine:   vectorStoreEngine,
-		GraphDatabaseEngine: graphDatabaseEngine,
-		MinioEnabled:        minioEnabled,
-		DBVersion:           dbVersion,
-		DBMigrationError:    dbMigrationErr,
-		DBMigrationFailed:   dbMigrationErr != "",
-		StartedAt:           startedAt,
-		UptimeSeconds:       uptimeSec,
+		Version:            Version,
+		Edition:            Edition,
+		CommitID:           CommitID,
+		BuildTime:          BuildTime,
+		GoVersion:          GoVersion,
+		DocReaderVersion:   docReaderVersion,
+		DocReaderCommitID:  docReaderCommitID,
+		KeywordIndexEngine: keywordIndexEngine,
+		VectorStoreEngine:  vectorStoreEngine,
+		MinioEnabled:       minioEnabled,
+		DBVersion:          dbVersion,
+		DBMigrationError:   dbMigrationErr,
+		DBMigrationFailed:  dbMigrationErr != "",
+		StartedAt:          startedAt,
+		UptimeSeconds:      uptimeSec,
 	}
 
 	logger.Info(ctx, "System info retrieved successfully")
@@ -509,14 +502,6 @@ func (h *SystemHandler) getVectorStoreEngine() string {
 		return "未配置"
 	}
 	return strings.Join(vectorEngines, ", ")
-}
-
-// getGraphDatabaseEngine returns the graph database engine name
-func (h *SystemHandler) getGraphDatabaseEngine() string {
-	if h.neo4jDriver == nil {
-		return "Not Enabled"
-	}
-	return "Neo4j"
 }
 
 // supportsRetrieverType checks if a driver supports a specific retriever type

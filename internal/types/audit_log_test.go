@@ -161,7 +161,7 @@ func TestAuditAction_SystemNamespacePrefix(t *testing.T) {
 }
 
 // TestAuditAction_SystemWireValues pins the exact wire strings for
-// the system.* actions. Audit-log consumers (Langfuse exporters,
+// the system.* actions. Audit-log consumers (audit exporters,
 // the new frontend platform audit drawer, future SIEM integrations)
 // match on these strings; changing them is a breaking change.
 func TestAuditAction_SystemWireValues(t *testing.T) {

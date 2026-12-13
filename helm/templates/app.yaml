@@ -116,6 +116,10 @@ spec:
             # Retrieval & Storage
             - name: RETRIEVE_DRIVER
               value: {{ .Values.app.env.RETRIEVE_DRIVER | quote }}
+            {{- range $key := list "KB_CORE_SEARCH_CONCURRENCY" "KB_CORE_INITIALIZATION_ENABLED" "KB_CORE_CHUNK_PREVIEW_ENABLED" "KB_CORE_AGENT_TOOLS_ENABLED" "KB_CORE_DATASOURCE_SCHEDULER_ENABLED" }}
+            - name: {{ $key }}
+              value: {{ index $.Values.app.env $key | quote }}
+            {{- end }}
             - name: STORAGE_TYPE
               value: {{ .Values.app.env.STORAGE_TYPE | quote }}
             - name: LOCAL_STORAGE_BASE_DIR
@@ -128,25 +132,6 @@ spec:
               value: {{ .Values.app.env.AUTO_RECOVER_DIRTY | quote }}
             - name: CONCURRENCY_POOL_SIZE
               value: {{ .Values.app.env.CONCURRENCY_POOL_SIZE | quote }}
-            {{- if .Values.neo4j.enabled }}
-            # Neo4j configuration (for GraphRAG)
-            # NEO4J_ENABLE 是知识图谱的唯一开关（Go 代码认它，不认 ENABLE_GRAPH_RAG）。
-            # neo4j.enabled=true 时自动注入，无需用户单独设置。
-            - name: NEO4J_ENABLE
-              value: "true"
-            - name: NEO4J_URI
-              value: {{ printf "bolt://%s:7687" (include "knowledge-base-core.serviceName" (dict "component" "neo4j" "context" .)) | quote }}
-            - name: NEO4J_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "knowledge-base-core.secretName" . }}
-                  key: NEO4J_USERNAME
-            - name: NEO4J_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "knowledge-base-core.secretName" . }}
-                  key: NEO4J_PASSWORD
-            {{- end }}
             {{- with .Values.app.extraEnv }}
             # Additional environment variables
             {{- toYaml . | nindent 12 }}

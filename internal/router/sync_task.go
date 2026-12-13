@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"go.uber.org/dig"
+	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/application/service"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/middleware/asynqdl"
@@ -22,6 +23,7 @@ import (
 // SyncTaskExecutor executes tasks synchronously (in a goroutine) without Redis.
 // Used in Lite mode as a drop-in replacement for *asynq.Client.
 type SyncTaskExecutor struct {
+	usage      *repository.KBUsage
 	mu         sync.RWMutex
 	handlers   map[string]func(context.Context, *asynq.Task) error
 	pendingIDs map[string]struct{}
@@ -194,7 +196,7 @@ func (e *SyncTaskExecutor) Enqueue(task *asynq.Task, opts ...asynq.Option) (*asy
 		// Tag as a background worker execution so the per-model concurrency
 		// governor throttles Lite-mode ingestion/enrichment LLM calls, mirroring
 		// the asynq backgroundTaskMiddleware in the Redis path.
-		ctx := types.WithBackgroundTask(context.Background())
+		ctx := withTaskUsage(types.WithBackgroundTask(context.Background()), task, e.usage)
 		start := time.Now()
 		logger.Infof(ctx, "[SyncTask] Executing task type=%s id=%s", task.Type(), taskID)
 
@@ -250,6 +252,7 @@ func (e *SyncTaskExecutor) Enqueue(task *asynq.Task, opts ...asynq.Option) (*asy
 
 type SyncTaskParams struct {
 	dig.In
+	Usage *repository.KBUsage
 
 	Executor             *SyncTaskExecutor
 	KnowledgeService     interfaces.KnowledgeService
@@ -269,6 +272,7 @@ type SyncTaskParams struct {
 // RegisterSyncHandlers registers all task handlers on the SyncTaskExecutor.
 // Used in Lite mode instead of RunAsynqServer.
 func RegisterSyncHandlers(params SyncTaskParams) {
+	params.Executor.usage = params.Usage
 	// Same callback the asynq dead-letter middleware runs in standard mode.
 	if failer := newDeadLetterKnowledgeFailer(params.KnowledgeService, params.SpanTracker); failer != nil {
 		params.Executor.SetFinalFailureHook(failer)

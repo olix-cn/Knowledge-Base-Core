@@ -19,7 +19,6 @@ import (
 	"knowledge-base-core/internal/datasource"
 	werrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	secutils "knowledge-base-core/internal/utils"
@@ -537,7 +536,6 @@ func (s *DataSourceService) ManualSync(ctx context.Context, dsID string) (*types
 		Trigger:      "manual",
 		Language:     types.LanguageFromContextOrDefault(ctx),
 	}
-	langfuse.InjectTracing(ctx, payload)
 
 	payloadJSON, _ := json.Marshal(payload)
 	task := asynq.NewTask(types.TypeDataSourceSync, payloadJSON,

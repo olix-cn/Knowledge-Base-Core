@@ -11,7 +11,6 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 	"knowledge-base-core/internal/logger"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 )
 
@@ -126,7 +125,6 @@ func (s *wikiIngestService) releaseFollowUpTask(ctx context.Context, kbID string
 // cleanup failed. It is outside the reservation budget and contributes at
 // most two probes per KB, independent of the backlog size.
 func (s *wikiIngestService) scheduleFollowUpRecheck(ctx context.Context, payload WikiIngestPayload) bool {
-	langfuse.InjectTracing(ctx, &payload)
 	b, _ := json.Marshal(payload)
 	id := "wiki-followup-recheck-" + payload.KnowledgeBaseID
 	if current, _ := asynq.GetTaskID(ctx); current == id {

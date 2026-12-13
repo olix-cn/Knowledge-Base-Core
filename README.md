@@ -15,7 +15,8 @@ Knowledge Base Core 负责保存原件、解析文档、构建索引和返回可
 | **文档入库** | 上传文件、从 URL 导入或提交 Markdown；异步解析、分块、索引，支持查看处理阶段和重解析。 |
 | **检索与引用** | 按知识库、文档或标签检索；支持关键词、向量和可选重排，返回来源与分块。 |
 | **FAQ** | 维护问答条目、批量导入和搜索；可预检导入并下载失败条目报告。 |
-| **Wiki 与图谱** | 维护 Wiki 页面和链接图；可选 Neo4j 实体关系图谱。 |
+| **Wiki** | 维护 Wiki 页面及页面间的链接图。 |
+| **Token 用量** | 按知识库、UTC 日期、模型和调用类型统计已上报的 Token。 |
 | **数据源** | 配置连接器，手动或定时同步外部内容，查询同步结果。 |
 | **运维** | 管理租户、服务 Key、模型和存储，查询处理队列与审计日志。 |
 
@@ -163,12 +164,62 @@ curl -fsS "$CORE_URL/api/v1/knowledge-search" \
 | 检索、分块及引用文件 | `POST /knowledge-search` · `GET /chunks/:knowledge_id` · `GET /knowledge-bases/:id/files?file_path=…` | `retrieve` |
 | 原件预览与下载 | `GET /knowledge/:id/preview` · `GET /knowledge/:id/download` | `download` |
 | FAQ 搜索与导入 | `POST /knowledge-bases/:id/faq/search` · `POST /knowledge-bases/:id/faq/entries` · `GET /faq/import/progress/:task_id` | 读取 `retrieve`；导入 `ingest`；对应库的读、写 Key 均可查导入进度及失败报告。 |
-| Wiki 和图谱查询 | `GET /knowledgebase/:id/wiki/pages` · `GET /knowledgebase/:id/wiki/graph` · `POST /knowledge-bases/:id/graph-search` | `retrieve` |
+| Wiki 查询 | `GET /knowledgebase/:id/wiki/pages` · `GET /knowledgebase/:id/wiki/graph` | `retrieve` |
+| 知识库 Token 用量 | `GET /knowledge-bases/:id/token-usage` | `manage_kbs` |
 | 模型与数据源配置 | `POST /models` · `GET /datasource/types` · `POST /datasource/:id/sync` | `manage_models` 或 `manage_datasources` |
 | 知识库活动 | `GET /knowledge-bases/:id/activity` | `manage_kbs` |
 | 平台队列和文档任务 | `GET /system/admin/runtime/queues` · `GET /system/admin/runtime/documents` | 平台 `system_runtime_read` |
 
-FAQ 需要 `type: "faq"` 的知识库。Wiki 页面关系图独立于 Neo4j 实体图谱；实体图谱需配置 Neo4j，并在相应知识库启用。自动生成 Wiki、摘要和关系抽取等功能按需配置模型。
+FAQ 需要 `type: "faq"` 的知识库。自动生成 Wiki 和摘要等功能按需配置模型。
+
+### 知识库 Token 用量
+
+```bash
+curl -fsS "$CORE_URL/api/v1/knowledge-bases/$KB_ID/token-usage?from=2026-12-01&to=2026-12-13" \
+  -H "X-API-Key: $KB_ADMIN_KEY"
+```
+
+按 UTC 自然日查询，`from` 和 `to` 均含当天，格式 `YYYY-MM-DD`。默认以今天为截止日，向前取共 30 天，最多 366 天。使用归属租户有该库管理权限的服务 Key。`data.totals` 返回 `calls`、`unreported_calls`、`input_tokens`、`output_tokens`、`total_tokens`；`data.breakdown` 按 `day`、`kind`、`model` 细分。没有记录时总计为零、明细为空。
+
+从安装用量表且启用新版 API 和 Worker 后开始记录，不回填历史数据。按模型响应统计，重试收到的新响应独立计数。仅有总数时不推算输入输出；没有可用计数的响应计入 `unreported_calls`。多库共用且不能唯一归属的调用不摊入单库。外部业务系统自行发起的模型调用不在统计范围。计量写入失败记录告警，不阻断业务；本接口供运行分析使用。
+
+升级时，原实体图谱搜索接口和 `query_knowledge_graph` 工具下线；Wiki 页面关系图仍可用。先核对旧部署的独立追踪与图数据库存储保留策略，再升级部署配置。
+
+### 替换操作与运维接口
+
+先应用迁移：PostgreSQL `000139`、`000140`；SQLite `000054`、`000055`。先升级消费任务的 Worker，再开放替换写入。旧版 Worker 不理解候选版本。下表中 `/api/v1` 已省略，探针除外。
+
+| 入口 | 权限与行为 |
+|---|---|
+| `PUT /knowledge/:id/source-file` | `ingest`，表单 `file`、`expected_file_hash`、`replacement_id`。成功响应保留 `data`，顶层增加 `operation_id`、`operation_status`。 |
+| `GET /operations/:id` | 同一租户、同一服务 Key、仍能访问该库的 `ingest` 调用方；`:id` 是操作编号，不是文档编号。 |
+| `GET /knowledge-bases/:id/consistency?after=...` | 归属租户 `manage_kbs`。只读，每页 25 份文档，将 `next_after` 传给下一页，空值表示结束。核对原件、分块、本地索引和租户计量。`unchecked` 表示无法核验，不是文件丢失。 |
+| `GET /system/admin/runtime/metrics` | 平台运行时读取或管理权限。进程启动以来阶段调用数、失败数、累计和最大耗时（微秒），队列统计及待清理任务数。 |
+| `GET /ready` | 不带 API 前缀。数据库、文件存储、已配置的 Redis 和 DocReader 均就绪时 200，否则 503；结果缓存约 2 秒。`/health` 仅表示存活。 |
+
+替换请求的标识应由调用方生成。相同 Key、文档、标识及相同的基准哈希、文件名和字节只对应一次操作。修改输入后沿用标识会返回 409。网络中断后可原样重发；修正内容或明确失败后重新提交应使用新标识。旧的业务专用标记只用于兼容历史重放。
+
+```bash
+result=$(curl -fsS -X PUT "$CORE_URL/api/v1/knowledge/$DOC_ID/source-file" \
+  -H "X-API-Key: $INGEST_KEY" -F "file=@manual.pdf" \
+  -F "expected_file_hash=$OLD_HASH" -F "replacement_id=$REQUEST_ID")
+op=$(jq -er '.operation_id' <<<"$result")
+curl -fsS "$CORE_URL/api/v1/operations/$op" -H "X-API-Key: $INGEST_KEY"
+```
+
+`accepted`、`processing` 仅表示受理或处理中；`published` 表示新原件和基础索引已切换，或相同文件无需再次发布。`failed`、`cancelled` 表示该操作没有发布，不能据此认定旧版不可用。摘要、Wiki 等后续处理查看原文档处理进度。发布事务登记待清理原件与旧分块向量，首次尝试后由现有维护任务扫描重试；保持 `KB_CORE_HOUSEKEEPING_ENABLED` 开启。停用前先核对 `cleanup_pending`。
+
+### 独立服务配置
+
+| 变量 | 默认 | 影响 |
+|---|---|---|
+| `KB_CORE_SEARCH_CONCURRENCY` | `4` | 每个请求允许同时执行的查询向量和混合召回调用数，1 至 64，超出范围回到默认。 |
+| `KB_CORE_AGENT_TOOLS_ENABLED` | `true` | 注册工具和 Wiki 问题反馈入口。关闭时普通 `/knowledge-search` 仍可用。 |
+| `KB_CORE_INITIALIZATION_ENABLED` | `true` | 注册初始化接口；已有部署可在完成配置后关闭。 |
+| `KB_CORE_CHUNK_PREVIEW_ENABLED` | `true` | 注册分块预览调试入口。 |
+| `KB_CORE_DATASOURCE_SCHEDULER_ENABLED` | `true` | 启动数据源定时调度器。关闭后保留手工同步接口及已有任务。 |
+
+开关修改后重启 API；关闭的路由返回 404。Wiki 使用库级 `indexing_strategy.wiki_enabled` 和自动生成配置；摘要与问题生成使用文档处理参数独立控制。图片、音频依照文件类型及 VLM、ASR 配置校验。无需额外配置图数据库或外部追踪服务。
 
 ## 部署与运维
 

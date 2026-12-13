@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	chatpipeline "knowledge-base-core/internal/application/service/chat_pipeline"
 	"math"
 	"regexp"
 	"sort"
@@ -146,16 +147,7 @@ func (t *SearchKnowledgeTool) WithBases(bases []*types.KnowledgeBase) *SearchKno
 }
 
 func (t *SearchKnowledgeTool) loadBases(ctx context.Context, ids []string) ([]*types.KnowledgeBase, error) {
-	if t.bases == nil {
-		return t.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, ids)
-	}
-	out := make([]*types.KnowledgeBase, 0, len(ids))
-	for _, id := range ids {
-		if kb := t.bases[id]; kb != nil {
-			out = append(out, kb)
-		}
-	}
-	return out, nil
+	return chatpipeline.LoadBases(ctx, ids, t.knowledgeBaseService.GetKnowledgeBasesByIDsOnly)
 }
 
 // WithPatternFilter restricts results to chunks whose text matches re. The
@@ -252,6 +244,9 @@ func (t *SearchKnowledgeTool) Execute(ctx context.Context, args json.RawMessage)
 	}
 
 	kbIDs := searchTargets.GetAllKnowledgeBaseIDs()
+	ctx = types.WithUsageScope(ctx, kbIDs...)
+	ctx, request := chatpipeline.WithSearchRequest(ctx)
+	request.Bases = t.bases
 	kbList, err := t.loadBases(ctx, kbIDs)
 	if err != nil {
 		logger.Warnf(ctx, "[Tool][SearchKnowledge] Failed to load knowledge bases %v: %v", kbIDs, err)
@@ -709,7 +704,15 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 			var queryEmbedding []float32
 			var embedErr error
 			if modelKey != "" && needsEmbedding {
-				emb, err := t.knowledgeBaseService.GetQueryEmbedding(ctx, targets[0].KnowledgeBaseID, query)
+				emb, err := func() ([]float32, error) {
+					release, err := chatpipeline.AcquireSearch(ctx)
+					if err != nil {
+						return nil, err
+					}
+					defer release()
+					groupCtx := types.WithUsageScope(ctx, types.SearchTargets(targets).GetAllKnowledgeBaseIDs()...)
+					return t.knowledgeBaseService.GetQueryEmbedding(groupCtx, targets[0].KnowledgeBaseID, query)
+				}()
 				if err != nil {
 					logger.Warnf(ctx, "[Tool][SearchKnowledge] Failed to pre-compute embedding for model %s: %v",
 						modelKey, err)
@@ -765,6 +768,12 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 						fail(fullKBIDs, errSearchPanicked)
 					})
 					attempt()
+					release, err := chatpipeline.AcquireSearch(ctx)
+					if err != nil {
+						fail(fullKBIDs, err)
+						return
+					}
+					defer release()
 					kbResults, err := t.knowledgeBaseService.HybridSearch(ctx, fullKBIDs[0], types.SearchParams{
 						QueryText:            query,
 						QueryEmbedding:       queryEmbedding,
@@ -799,6 +808,12 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 						fail([]string{st.KnowledgeBaseID}, errSearchPanicked)
 					})
 					attempt()
+					release, err := chatpipeline.AcquireSearch(ctx)
+					if err != nil {
+						fail([]string{st.KnowledgeBaseID}, err)
+						return
+					}
+					defer release()
 					usedMode, _ := groupModeFor(st.KnowledgeBaseID)
 					stVectorThreshold, stKeywordThreshold := st.RecallThresholds(vectorThreshold, keywordThreshold)
 					kbResults, err := t.knowledgeBaseService.HybridSearch(ctx, st.KnowledgeBaseID, types.SearchParams{

@@ -9,7 +9,7 @@ import (
 // AuditServiceProvider to stash the running AuditLogService so that
 // middleware functions (rbac.go's RequireRole / RequireOwnershipOrRole)
 // can pull it out without needing the service threaded into their
-// signatures. Same pattern as the langfuse gin middleware.
+// signatures.
 const auditServiceContextKey = "knowledge-base-core.audit_service"
 
 // AuditServiceProvider returns a gin middleware that injects the audit

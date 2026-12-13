@@ -13,7 +13,6 @@ import (
 	"knowledge-base-core/internal/application/access"
 	"knowledge-base-core/internal/infrastructure/docparser"
 	"knowledge-base-core/internal/logger"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -196,8 +195,6 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 		}
 	}
 
-	graphChunks := selectGraphChunks(textChunks)
-
 	// 3. Compute the enrichment subtask count up front so we can flip to
 	//    "finalizing" with the right counter BEFORE spawning any subtasks.
 	//    Each subtask handler atomically decrements pending_subtasks_count
@@ -248,10 +245,6 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 	// must match exactly how many batch tasks we enqueue below.
 	questionBatchCount := (len(questionChunks) + questionGenChunkBatchSize - 1) / questionGenChunkBatchSize
 
-	graphChunkCount := 0
-	if eff.GraphEnabled {
-		graphChunkCount = len(graphChunks)
-	}
 	expectedSubtasks := 0
 	if willSpawnSummary {
 		expectedSubtasks++
@@ -260,7 +253,6 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 	if willSpawnWiki {
 		expectedSubtasks++
 	}
-	expectedSubtasks += graphChunkCount
 
 	// enteredFinalizing is set only when the processing-to-finalizing handoff
 	// actually seeded the counter. For Wiki-enabled knowledge, that handoff
@@ -417,24 +409,6 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 		)
 	}
 
-	// 5. Spawn Graph RAG Tasks — only when graph indexing is enabled in IndexingStrategy
-	enqueuedGraphCount := 0
-	if graphChunkCount > 0 {
-		logger.Infof(ctx,
-			"[KnowledgePostProcess] Spawning Graph RAG extract tasks for %d text/OCR chunks (of %d text-like)",
-			len(graphChunks), len(textChunks))
-		for i, chunk := range graphChunks {
-			ok, err := NewChunkExtractTask(ctx, s.taskEnqueuer, payload.TenantID, chunk.ID, kb.SummaryModelID,
-				payload.KnowledgeID, attempt, i)
-			if err != nil {
-				logger.Errorf(ctx, "[KnowledgePostProcess] Failed to create chunk extract task for %s: %v", chunk.ID, err)
-			}
-			if ok {
-				enqueuedGraphCount++
-			}
-		}
-	}
-
 	// 6. Schedule the Wiki trigger. The durable per-knowledge op already owns
 	//    its finalizing slot because it was committed atomically with the state
 	//    transition above. A trigger failure is returned so the post-process
@@ -453,8 +427,8 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 	}
 
 	// Reconcile the seeded counter against what was actually enqueued.
-	// summary/question/graph each own a counted slot that ONLY their own
-	// task drains; a slot whose task was never enqueued (graph with NEO4J
+	// summary/question each own a counted slot that ONLY their own
+	// task drains; a slot whose task was never enqueued (graph indexing
 	// off, a transient enqueue/marshal failure, a nil enqueuer) has no owner
 	// and would otherwise strand the row in "finalizing". Release exactly the
 	// shortfall — each release is a clamped decrement that promotes the row to
@@ -471,14 +445,14 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 	// "finalizing". The bound is per-call (matches the helper) so a wedged
 	// connection can't pin the goroutine for the whole serial loop.
 	if enteredFinalizing {
-		plannedOwned := questionBatchCount + graphChunkCount
+		plannedOwned := questionBatchCount
 		if willSpawnSummary {
 			plannedOwned++
 		}
 		if willSpawnWiki {
 			plannedOwned++
 		}
-		actualOwned := enqueuedQuestionCount + enqueuedGraphCount
+		actualOwned := enqueuedQuestionCount
 		if enqueuedSummary {
 			actualOwned++
 		}
@@ -507,8 +481,6 @@ func (s *KnowledgePostProcessService) Handle(ctx context.Context, task *asynq.Ta
 		"enqueued_question_count": enqueuedQuestionCount,
 		"enqueued_wiki":           wikiSlotOwned && wikiEnqueueErr == nil,
 		"wiki_slot_owned":         wikiSlotOwned,
-		"enqueued_graph":          enqueuedGraphCount > 0,
-		"enqueued_graph_count":    enqueuedGraphCount,
 		"enqueued_auto_tag":       enqueuedAutoTag,
 	}
 	s.tracker().EndSpan(ctx, postSpan, postOutput)
@@ -548,7 +520,6 @@ func (s *KnowledgePostProcessService) enqueueAutoTagTask(
 		Language:        payload.Language,
 		Attempt:         attempt,
 	}
-	langfuse.InjectTracing(ctx, &taskPayload)
 	payloadBytes, err := json.Marshal(taskPayload)
 	if err != nil {
 		logger.Warnf(ctx, "[KnowledgePostProcess] Failed to marshal auto tag payload: %v", err)
@@ -579,7 +550,6 @@ func (s *KnowledgePostProcessService) enqueueSummaryGenerationTask(ctx context.C
 		Language:        payload.Language,
 		Attempt:         attempt,
 	}
-	langfuse.InjectTracing(ctx, &taskPayload)
 	payloadBytes, err := json.Marshal(taskPayload)
 	if err != nil {
 		logger.Warnf(ctx, "[KnowledgePostProcess] Failed to marshal summary generation payload: %v", err)
@@ -675,7 +645,6 @@ func (s *KnowledgePostProcessService) enqueueQuestionGenerationTasks(
 		}
 		batchIndex++
 
-		langfuse.InjectTracing(ctx, &taskPayload)
 		payloadBytes, err := json.Marshal(taskPayload)
 		if err != nil {
 			logger.Warnf(ctx, "[KnowledgePostProcess] Failed to marshal question generation payload for batch %d: %v", batchIndex-1, err)
@@ -693,44 +662,6 @@ func (s *KnowledgePostProcessService) enqueueQuestionGenerationTasks(
 	logger.Infof(ctx, "[KnowledgePostProcess] Enqueued %d question generation batch tasks (%d chunks, batch_size=%d) for %s (count=%d)",
 		enqueued, total, questionGenChunkBatchSize, payload.KnowledgeID, questionCount)
 	return enqueued
-}
-
-// selectGraphChunks picks the chunks that should be sent to graph extraction.
-// Captions are dropped (they describe the page visually and duplicate OCR).
-// Text chunks that are only image placeholders are skipped so the extractor
-// cannot echo the few-shot example. OCR is kept when the parent text chunk
-// has no extractable prose (scanned PDF pages); OCR of figures next to real
-// text is skipped to avoid doubling LLM cost on illustrated documents.
-func selectGraphChunks(chunks []*types.Chunk) []*types.Chunk {
-	textByID := make(map[string]*types.Chunk, len(chunks))
-	for _, c := range chunks {
-		if c != nil && c.ChunkType == types.ChunkTypeText {
-			textByID[c.ID] = c
-		}
-	}
-	var out []*types.Chunk
-	for _, c := range chunks {
-		if c == nil {
-			continue
-		}
-		switch c.ChunkType {
-		case types.ChunkTypeImageCaption:
-			continue
-		case types.ChunkTypeImageOCR:
-			if !chunkHasExtractableText(c.Content) {
-				continue
-			}
-			if parent := textByID[c.ParentChunkID]; parent != nil && chunkHasExtractableText(parent.Content) {
-				continue
-			}
-			out = append(out, c)
-		case types.ChunkTypeText:
-			if chunkHasExtractableText(c.Content) {
-				out = append(out, c)
-			}
-		}
-	}
-	return out
 }
 
 // chunkHasExtractableText reports whether a chunk still contains prose once

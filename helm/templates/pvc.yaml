@@ -43,25 +43,6 @@ spec:
 ---
 {{- end }}
 
-{{/* Neo4j PVC */}}
-{{- if and .Values.neo4j.enabled .Values.neo4j.persistence.enabled (not .Values.neo4j.persistence.existingClaim) }}
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ include "knowledge-base-core.fullname" . }}-neo4j
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "knowledge-base-core.componentLabels" (dict "component" "graph" "context" .) | nindent 4 }}
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: {{ .Values.neo4j.persistence.size }}
-  {{- include "knowledge-base-core.storageClass" . | nindent 2 }}
----
-{{- end }}
-
 {{/* Data Files PVC */}}
 {{- if and .Values.dataFiles.persistence.enabled (not .Values.dataFiles.persistence.existingClaim) }}
 apiVersion: v1

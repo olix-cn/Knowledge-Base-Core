@@ -131,7 +131,7 @@ func TestRerankImagesRefusesFormatsTheVendorDoesNotList(t *testing.T) {
 func TestRerankImagesPassesThroughEveryDecorator(t *testing.T) {
 	up := newUpstream(t)
 	inner := newImageReranker(t, up, "jina", "jina-reranker-m0", "/v1")
-	wrapped := &debugReranker{inner: &langfuseReranker{inner: inner}}
+	wrapped := &debugReranker{inner: inner}
 	ir, ok := AsImageReranker(wrapped)
 	require.True(t, ok)
 	got, err := ir.RerankImages(context.Background(), "q", pngs(2))

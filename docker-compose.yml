@@ -90,20 +90,6 @@ services:
       - DB_MAX_OPEN_CONNS=${DB_MAX_OPEN_CONNS:-}
       # SQLite 驱动时使用（DB_DRIVER=sqlite）；postgres 驱动忽略
       # - DB_PATH=${DB_PATH:-}
-      # ========== Langfuse (optional observability) ==========
-      # Enabled automatically when LANGFUSE_PUBLIC_KEY + LANGFUSE_SECRET_KEY are set.
-      - LANGFUSE_ENABLED=${LANGFUSE_ENABLED:-}
-      - LANGFUSE_HOST=${LANGFUSE_HOST:-https://cloud.langfuse.com}
-      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
-      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
-      - LANGFUSE_RELEASE=${LANGFUSE_RELEASE:-}
-      - LANGFUSE_ENVIRONMENT=${LANGFUSE_ENVIRONMENT:-}
-      - LANGFUSE_FLUSH_AT=${LANGFUSE_FLUSH_AT:-}
-      - LANGFUSE_FLUSH_INTERVAL=${LANGFUSE_FLUSH_INTERVAL:-}
-      - LANGFUSE_QUEUE_SIZE=${LANGFUSE_QUEUE_SIZE:-}
-      - LANGFUSE_REQUEST_TIMEOUT=${LANGFUSE_REQUEST_TIMEOUT:-}
-      - LANGFUSE_SAMPLE_RATE=${LANGFUSE_SAMPLE_RATE:-}
-      - LANGFUSE_DEBUG=${LANGFUSE_DEBUG:-}
       # 向量库 / 检索引擎
       - RETRIEVE_DRIVER=${RETRIEVE_DRIVER:-postgres}
       - ELASTICSEARCH_ADDR=${ELASTICSEARCH_ADDR:-}
@@ -232,12 +218,6 @@ services:
       - KB_CORE_REDIS_NAMESPACE=${KB_CORE_REDIS_NAMESPACE:-}
       # Asynq 客户端 Redis 读写超时（毫秒，默认 500）
       - KB_CORE_REDIS_OP_TIMEOUT_MS=${KB_CORE_REDIS_OP_TIMEOUT_MS:-}
-      # 知识图谱唯一开关是 NEO4J_ENABLE（见下方）。ENABLE_GRAPH_RAG 自 v0.1.6 起已被
-      # NEO4J_ENABLE 取代，Go 主应用不再读取，此处不再透传。
-      - NEO4J_ENABLE=${NEO4J_ENABLE:-}
-      - NEO4J_URI=${NEO4J_URI:-bolt://neo4j:7687}
-      - NEO4J_USERNAME=${NEO4J_USERNAME:-neo4j}
-      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-password}
       # 数据库中 API Key 等敏感字段落盘加密的 AES-256 主密钥（必须为 32 字节）。
       # 加密范围：tenants.api_key、模型 API key、向量库凭证、web search provider key、
       # 需重新填写）。生产环境必须显式设置且妥善保管，丢失则所有加密数据不可恢复。
@@ -287,6 +267,11 @@ services:
       - KB_CORE_ASYNQ_SHARED_CONCURRENCY=${KB_CORE_ASYNQ_SHARED_CONCURRENCY:-6}
       - KB_CORE_WIKI_ASYNQ_CONCURRENCY=${KB_CORE_WIKI_ASYNQ_CONCURRENCY:-8}
       - KB_CORE_MODEL_MAX_CONCURRENCY=${KB_CORE_MODEL_MAX_CONCURRENCY:-32}
+      - KB_CORE_SEARCH_CONCURRENCY=${KB_CORE_SEARCH_CONCURRENCY:-4}
+      - KB_CORE_INITIALIZATION_ENABLED=${KB_CORE_INITIALIZATION_ENABLED:-true}
+      - KB_CORE_CHUNK_PREVIEW_ENABLED=${KB_CORE_CHUNK_PREVIEW_ENABLED:-true}
+      - KB_CORE_AGENT_TOOLS_ENABLED=${KB_CORE_AGENT_TOOLS_ENABLED:-true}
+      - KB_CORE_DATASOURCE_SCHEDULER_ENABLED=${KB_CORE_DATASOURCE_SCHEDULER_ENABLED:-true}
       - APK_MIRROR_ARG=${APK_MIRROR_ARG:-}
       # 已废弃：解析模式改在数据源编辑页按数据源配置（默认 blocks）。此变量仅在
       # 数据源未配置 parse_mode 时回退读取并打印弃用警告，后续版本将移除。
@@ -524,32 +509,6 @@ services:
     profiles:
       - minio
 
-  neo4j:
-    image: neo4j:2025.10.1
-    container_name: KB-Core-neo4j
-    volumes:
-      - neo4j-data:/data
-    environment:
-      - NEO4J_AUTH=${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:-password}
-      - NEO4J_apoc_export_file_enabled=true
-      - NEO4J_apoc_import_file_enabled=true
-      - NEO4J_apoc_import_file_use__neo4j__config=true
-      - NEO4JLABS_PLUGINS=["apoc"]
-    ports:
-      - "7474:7474"
-      - "7687:7687"
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:7474/"]
-      interval: 10s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
-    restart: always
-    networks:
-      - kb-core-network
-    profiles:
-      - neo4j
-
   qdrant:
     image: qdrant/qdrant:v1.16.2
     container_name: KB-Core-qdrant
@@ -670,220 +629,6 @@ services:
     profiles:
       - doris
 
-  # ---------------------------------------------------------------------------
-  # Langfuse 自建可观测栈 (opt-in via `--profile langfuse`)
-  #
-  # 为了最小化资源占用，Langfuse 会复用 Knowledge Base Core 已有的 postgres 和 redis：
-  #   - postgres：在 KB-Core-postgres 中创建独立的 "langfuse" 数据库
-  #   - redis  ：复用 KB-Core-redis 的 DB 1（Knowledge Base Core 自己用 DB 0）
-  # 需要新增的只有 Langfuse 应用自身 + ClickHouse（OLAP）+ 专用 MinIO（事件/媒体 S3）。
-  #
-  # 启用方式：
-  #   docker compose --profile langfuse up -d
-  # 启用后：
-  #   1. Langfuse UI: http://localhost:3000 （首次访问注册管理员并在 Settings → API Keys 生成 key）
-  #   2. 在 .env 里把 LANGFUSE_HOST 改成 http://langfuse-web:3000（容器间通信）
-  #      并填入刚生成的 LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY
-  #   3. 重启 app 容器：docker compose up -d app
-  # 相关默认密码已写成占位符，生产部署务必用 openssl rand 重新生成！
-  # ---------------------------------------------------------------------------
-
-  # 一次性初始化脚本：在已有的 KB-Core-postgres 里创建 langfuse 数据库（幂等，数据库已存在则跳过）
-  # 复用 KB-Core-postgres 的 ParadeDB 镜像，避免多拉一个 postgres 镜像
-  langfuse-db-init:
-    image: paradedb/paradedb:v0.25.11-pg17
-    container_name: KB-Core-langfuse-db-init
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      PGPASSWORD: ${DB_PASSWORD}
-    # ${LANGFUSE_DB_NAME:-langfuse} / ${DB_USER} 由 compose 解析成字面量后再传给 shell；
-    # 脚本中需要 shell 自己展开的变量（无）一律用 $$ 转义。
-    entrypoint: ["sh", "-c"]
-    command:
-      - |
-        set -e
-        echo "[langfuse-db-init] ensuring database '${LANGFUSE_DB_NAME:-langfuse}' exists in KB-Core-postgres..."
-        # 先刷新现有库的 collation（镜像 ICU 2.36 与宿主 2.41 不匹配时必须做），否则 CREATE DATABASE 会失败
-        psql -h postgres -U ${DB_USER} -d postgres -v ON_ERROR_STOP=0 -c "ALTER DATABASE template1 REFRESH COLLATION VERSION;" >/dev/null 2>&1 || true
-        psql -h postgres -U ${DB_USER} -d postgres -v ON_ERROR_STOP=0 -c "ALTER DATABASE postgres REFRESH COLLATION VERSION;" >/dev/null 2>&1 || true
-        # 幂等创建：已存在则跳过；不存在则从 template0 克隆（template0 永远不会有 collation 漂移）
-        if psql -h postgres -U ${DB_USER} -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${LANGFUSE_DB_NAME:-langfuse}'" | grep -q 1; then
-          echo "[langfuse-db-init] database '${LANGFUSE_DB_NAME:-langfuse}' already exists, skipping."
-        else
-          psql -h postgres -U ${DB_USER} -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${LANGFUSE_DB_NAME:-langfuse}\" TEMPLATE template0;"
-          echo "[langfuse-db-init] database '${LANGFUSE_DB_NAME:-langfuse}' created."
-        fi
-        echo "[langfuse-db-init] done."
-    networks:
-      - kb-core-network
-    restart: "no"
-    profiles:
-      - langfuse
-
-  langfuse-clickhouse:
-    image: clickhouse/clickhouse-server:24.8
-    container_name: KB-Core-langfuse-clickhouse
-    restart: unless-stopped
-    user: "101:101"
-    environment:
-      CLICKHOUSE_DB: default
-      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-clickhouse}
-      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse}
-    volumes:
-      - langfuse_clickhouse_data:/var/lib/clickhouse
-      - langfuse_clickhouse_logs:/var/log/clickhouse-server
-    healthcheck:
-      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-    networks:
-      - kb-core-network
-    profiles:
-      - langfuse
-
-  langfuse-minio:
-    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
-    container_name: KB-Core-langfuse-minio
-    restart: unless-stopped
-    entrypoint: sh
-    # 启动前创建 `langfuse` 桶，Langfuse 开箱即用
-    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
-    environment:
-      MINIO_ROOT_USER: ${LANGFUSE_MINIO_USER:-langfuseminio}
-      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_PASSWORD:-langfuseminiosecret}
-    ports:
-      # 9100：S3 API（浏览器上传媒体时会直连此端口，必须对外暴露）
-      - "${LANGFUSE_MINIO_S3_PORT:-9100}:9000"
-      # 9101：MinIO 控制台（可选，方便排障）
-      - "${LANGFUSE_MINIO_CONSOLE_PORT:-9101}:9001"
-    volumes:
-      - langfuse_minio_data:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 10s
-      retries: 5
-    networks:
-      - kb-core-network
-    profiles:
-      - langfuse
-
-  langfuse-worker:
-    image: langfuse/langfuse-worker:3
-    container_name: KB-Core-langfuse-worker
-    restart: unless-stopped
-    depends_on: &langfuse-depends-on
-      # 复用 Knowledge Base Core 已有的 postgres/redis，需要先完成 langfuse 数据库的创建
-      langfuse-db-init:
-        condition: service_completed_successfully
-      redis:
-        condition: service_started
-      langfuse-clickhouse:
-        condition: service_healthy
-      langfuse-minio:
-        condition: service_healthy
-    # 用 wrapper entrypoint：在容器启动时把 DB_PASSWORD / REDIS_PASSWORD 做 URL 编码，
-    # 避免 DB_PASSWORD 含 '@' / '#' 等字符导致 Prisma 无法解析 DATABASE_URL (P1013)。
-    # Langfuse 镜像基于 Node.js，直接用 node 的 encodeURIComponent，不引外部依赖。
-    # 注意：compose 覆盖 entrypoint 会清空镜像默认 CMD，因此在 wrapper 末尾写死 exec 的原始命令。
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        _enc() { node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$$1"; }
-        DU=$$(_enc "$$_LF_DB_USER")
-        DP=$$(_enc "$$_LF_DB_PASSWORD")
-        RP=$$(_enc "$$_LF_REDIS_PASSWORD")
-        export DATABASE_URL="postgresql://$$DU:$$DP@postgres:5432/$$_LF_DB_NAME"
-        export REDIS_CONNECTION_STRING="redis://:$$RP@redis:6379/$$_LF_REDIS_DB"
-        unset _LF_DB_USER _LF_DB_PASSWORD _LF_REDIS_PASSWORD
-        exec dumb-init -- ./worker/entrypoint.sh node worker/dist/index.js
-    environment: &langfuse-env
-      # 原始凭证（未 URL 编码），由 entrypoint wrapper 读取并组装成 DATABASE_URL / REDIS_CONNECTION_STRING
-      _LF_DB_USER: ${DB_USER}
-      _LF_DB_PASSWORD: ${DB_PASSWORD}
-      _LF_DB_NAME: ${LANGFUSE_DB_NAME:-langfuse}
-      _LF_REDIS_PASSWORD: ${REDIS_PASSWORD}
-      _LF_REDIS_DB: ${LANGFUSE_REDIS_DB:-1}
-      # SALT / ENCRYPTION_KEY 生产环境务必重新生成：
-      #   SALT: openssl rand -base64 32
-      #   ENCRYPTION_KEY: openssl rand -hex 32
-      SALT: ${LANGFUSE_SALT:-knowledge-base-core-langfuse-dev-salt-change-me}
-      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
-      NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:-http://localhost:3000}
-      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-knowledge-base-core-langfuse-dev-nextauth-secret-change-me}
-      TELEMETRY_ENABLED: ${LANGFUSE_TELEMETRY_ENABLED:-false}
-      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
-      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
-      CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
-      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-clickhouse}
-      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse}
-      CLICKHOUSE_CLUSTER_ENABLED: "false"
-      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
-      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
-      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_MINIO_USER:-langfuseminio}
-      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:-langfuseminiosecret}
-      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
-      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
-      LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
-      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
-      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
-      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_MINIO_USER:-langfuseminio}
-      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_PASSWORD:-langfuseminiosecret}
-      # 媒体上传用的外部 endpoint（浏览器直连），默认指向宿主机映射的 9100 端口
-      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: ${LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT:-http://localhost:9100}
-      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
-      LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
-    networks:
-      - kb-core-network
-    profiles:
-      - langfuse
-
-  langfuse-web:
-    image: langfuse/langfuse:3
-    container_name: KB-Core-langfuse-web
-    restart: unless-stopped
-    depends_on: *langfuse-depends-on
-    ports:
-      - "${LANGFUSE_WEB_PORT:-3000}:3000"
-    # 同样走 wrapper entrypoint，末尾写死 web 的原始启动命令（见镜像 Dockerfile 的 CMD）
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        _enc() { node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$$1"; }
-        DU=$$(_enc "$$_LF_DB_USER")
-        DP=$$(_enc "$$_LF_DB_PASSWORD")
-        RP=$$(_enc "$$_LF_REDIS_PASSWORD")
-        export DATABASE_URL="postgresql://$$DU:$$DP@postgres:5432/$$_LF_DB_NAME"
-        export REDIS_CONNECTION_STRING="redis://:$$RP@redis:6379/$$_LF_REDIS_DB"
-        unset _LF_DB_USER _LF_DB_PASSWORD _LF_REDIS_PASSWORD
-        if [ -n "$$NEXT_PUBLIC_LANGFUSE_CLOUD_REGION" ]; then
-          exec dumb-init -- ./web/entrypoint.sh node --import dd-trace/initialize.mjs ./web/server.js --keepAliveTimeout 110000
-        else
-          exec dumb-init -- ./web/entrypoint.sh node ./web/server.js --keepAliveTimeout 110000
-        fi
-    environment:
-      <<: *langfuse-env
-      # 可选：首次启动时自动创建组织、项目和管理员（填了就不用在 UI 上手动注册）
-      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-}
-      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-}
-      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-}
-      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-}
-      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:-}
-      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:-}
-      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-}
-      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-}
-      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-}
-    networks:
-      - kb-core-network
-    profiles:
-      - langfuse
-
 networks:
   kb-core-network:
     driver: bridge
@@ -894,7 +639,6 @@ volumes:
   data-files:
   docreader-tmp:
   minio_data:
-  neo4j-data:
   qdrant_data:
   milvus_data:
   weaviate_data:
@@ -902,6 +646,3 @@ volumes:
   doris_fe_log:
   doris_be_storage:
   doris_be_log:
-  langfuse_clickhouse_data:
-  langfuse_clickhouse_logs:
-  langfuse_minio_data:

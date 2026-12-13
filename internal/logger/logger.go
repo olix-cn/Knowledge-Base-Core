@@ -514,12 +514,6 @@ func CloneContext(ctx context.Context) context.Context {
 		}
 	}
 
-	// Preserve the active OpenTelemetry span across the rebuild. The Langfuse
-	// *Trace handle above carries the trace id, but span PARENTING flows through
-	// the OTel span context (trace.SpanFromContext), which CloneContext would
-	// otherwise drop — orphaning child spans opened after a CloneContext (e.g.
-	// the agent engine's agent.execute becoming a separate trace from the HTTP
-	// root). Re-inject the recording span so children stitch to the same trace.
 	if sp := trace.SpanFromContext(ctx); sp.IsRecording() {
 		newCtx = trace.ContextWithSpan(newCtx, sp)
 	}
@@ -528,16 +522,13 @@ func CloneContext(ctx context.Context) context.Context {
 }
 
 // CloneContextWithoutTrace copies the same identity keys as CloneContext but
-// drops the Langfuse *Trace handle and the OpenTelemetry span. Use it for
+// drops the OpenTelemetry span. Use it for
 // background work that must keep tenant/session identity yet must not attach
 // child spans (Docker Engine HTTP, idle sweeps, image pulls kicked off after
 // a tool has returned) onto the originating chat trace.
 func CloneContextWithoutTrace(ctx context.Context) context.Context {
 	newCtx := context.Background()
 	for _, k := range types.ContextKeysClonedAcrossDetach() {
-		if k == types.LangfuseTraceContextKey {
-			continue
-		}
 		if v := ctx.Value(k); v != nil {
 			newCtx = context.WithValue(newCtx, k, v)
 		}

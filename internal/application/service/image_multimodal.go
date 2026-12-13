@@ -22,7 +22,6 @@ import (
 	"knowledge-base-core/internal/models/imageprep"
 	"knowledge-base-core/internal/models/utils/ollama"
 	"knowledge-base-core/internal/models/vlm"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	secutils "knowledge-base-core/internal/utils"
@@ -1117,7 +1116,6 @@ func (s *ImageMultimodalService) enqueueKnowledgePostProcessTask(
 		// Lets post-process skip itself when a reparse superseded the run.
 		Attempt: payload.Attempt,
 	}
-	langfuse.InjectTracing(ctx, &taskPayload)
 	payloadBytes, err := json.Marshal(taskPayload)
 	if err != nil {
 		logger.Warnf(ctx, "[ImageMultimodal] Failed to marshal post process payload: %v", err)

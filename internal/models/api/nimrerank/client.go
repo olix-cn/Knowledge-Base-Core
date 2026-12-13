@@ -44,6 +44,7 @@ type request struct {
 }
 
 type response struct {
+	Usage    api.ProviderUsage `json:"usage"`
 	Rankings []struct {
 		Index *int     `json:"index"`
 		Logit *float64 `json:"logit"`
@@ -134,6 +135,7 @@ func (c *Client) post(ctx context.Context, body map[string]any, count int) ([]ap
 	if err := c.cfg.Endpoint.PostJSON(ctx, url, body, &decoded); err != nil {
 		return nil, err
 	}
+	decoded.Usage.Record(ctx, "rerank", c.cfg.Endpoint.Model)
 	if decoded.Rankings == nil {
 		return nil, fmt.Errorf("NIM rerank response has no rankings array")
 	}

@@ -13,7 +13,6 @@ import (
 	"knowledge-base-core/internal/application/service/retriever"
 	werrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -301,7 +300,6 @@ func (s *knowledgeTagService) DeleteTag(ctx context.Context, id string, force bo
 			Initiator:       types.TaskInitiatorFromContext(ctx),
 			Language:        types.LanguageFromContextOrDefault(ctx),
 		}
-		langfuse.InjectTracing(ctx, &payload)
 		payloadBytes, err := json.Marshal(payload)
 		if err != nil {
 			logger.Errorf(ctx, "Failed to marshal knowledge list delete payload: %v", err)
@@ -390,7 +388,6 @@ func (s *knowledgeTagService) enqueueIndexDeleteTask(ctx context.Context,
 		EffectiveEngines: effectiveEngines,
 		VectorStoreID:    vectorStoreID,
 	}
-	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to marshal index delete payload: %v", err)

@@ -139,21 +139,15 @@ func TestReparseKnowledgeDequeuesOnlyInFlightRuns(t *testing.T) {
 	}
 }
 
-// ReplaceKnowledgeFile already dropped the queued tasks before swapping the
-// file, so its reparse must not scan the queues a second time.
-func TestReplaceKnowledgeFileDequeuesInFlightParseOnce(t *testing.T) {
+func TestReplaceKnowledgeFileRejectsBusyDocumentBeforeReservation(t *testing.T) {
 	h := newReparseHarness(t, types.ParseStatusProcessing)
 
 	_, err := h.replace(t, "# new body", "notes/a.md", nil)
 
-	require.NoError(t, err)
-	dequeues := 0
-	for _, event := range h.events {
-		if event == "dequeue:knowledge-1" {
-			dequeues++
-		}
-	}
-	assert.Equal(t, 1, dequeues)
+	require.ErrorContains(t, err, "already in progress")
+	assert.Empty(t, h.events)
+	assert.Equal(t, types.ParseStatusProcessing, h.repo.row.ParseStatus)
+	assert.Equal(t, h.original.FilePath, h.repo.row.FilePath)
 }
 
 // An ingest op left by an earlier wiki-enabled run would drain a slot of the

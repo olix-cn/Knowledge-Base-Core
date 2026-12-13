@@ -76,6 +76,7 @@ type response struct {
 	// report it for models billed by duration.
 	Duration float64 `json:"duration"`
 	Usage    struct {
+		api.ProviderUsage
 		Seconds float64 `json:"seconds"`
 	} `json:"usage"`
 	Detail any `json:"detail"`
@@ -117,6 +118,7 @@ func (c *Client) Transcribe(ctx context.Context, req api.TranscriptionRequest) (
 		}
 		return nil, fmt.Errorf("transcription reply carries no text")
 	}
+	decoded.Usage.ProviderUsage.Record(ctx, "asr", c.cfg.Endpoint.Model)
 	out := &api.Transcription{Text: strings.TrimSpace(*decoded.Text), Duration: decoded.Duration}
 	if out.Duration == 0 {
 		out.Duration = decoded.Usage.Seconds

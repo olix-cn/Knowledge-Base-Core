@@ -26,6 +26,8 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// detached goroutine that loses its tenant reads another tenant's rows or
 	// none at all.
 	TenantIDContextKey:         true,
+	UsageRecorderContextKey:    true,
+	UsageScopeContextKey:       true,
 	CallerContextKey:           true,
 	KBGrantsContextKey:         true,
 	KBTransferContextKey:       true,
@@ -55,13 +57,9 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	EmbedQueryContextKey: true,
 
 	// Diagnostics and presentation that background work is expected to keep.
-	// The Langfuse trace in particular must stay alive so the LLM / embedder /
-	// reranker / VLM / ASR wrappers attach their generations to the trace
-	// GinMiddleware opened, rather than each auto-creating an orphan.
-	LoggerContextKey:        true,
-	RequestIDContextKey:     true,
-	LanguageContextKey:      true,
-	LangfuseTraceContextKey: true,
+	LoggerContextKey:    true,
+	RequestIDContextKey: true,
+	LanguageContextKey:  true,
 
 	// Marks model calls as coming from an asynq worker so the per-model chat
 	// concurrency governor throttles them, leaving interactive chat latency

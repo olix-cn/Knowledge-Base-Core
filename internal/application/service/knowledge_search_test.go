@@ -125,6 +125,7 @@ func TestSearchKnowledge_defaultRerankReportsTenantModel(t *testing.T) {
 	assert.Equal(t, types.RerankOutcomeOK, d.Outcome)
 	assert.Equal(t, "rr-1", d.ModelID)
 	assert.Equal(t, types.RerankModelSourceTenant, d.ModelSource)
+	assert.Equal(t, 1, models.loads)
 	assert.Equal(t, 3, d.CandidateCount)
 	assert.Equal(t, 2, d.ResultCount)
 }
@@ -146,6 +147,7 @@ func TestSearchKnowledge_overridesReachThePipeline(t *testing.T) {
 	assert.Equal(t, 0.42, retrieval.seen.VectorThreshold)
 	assert.True(t, retrieval.seen.DisableKeywordsMatch)
 	assert.Empty(t, retrieval.seen.RerankModelID, "a disabled rerank must not reach the pipeline")
+	assert.Zero(t, models.loads)
 	require.Len(t, got.Results, 2, "match_count cuts the final results")
 	assert.Equal(t, types.RerankOutcomeDisabled, got.Meta.Rerank.Outcome)
 }

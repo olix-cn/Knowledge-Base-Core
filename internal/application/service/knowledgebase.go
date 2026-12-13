@@ -17,7 +17,6 @@ import (
 	apperrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/storageallowlist"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	secutils "knowledge-base-core/internal/utils"
@@ -79,7 +78,6 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 	tenantRepo interfaces.TenantRepository,
 	fileSvc interfaces.FileService,
 	storageResolver interfaces.StorageBackendResolver,
-	graphEngine interfaces.RetrieveGraphRepository,
 	asynqClient interfaces.TaskEnqueuer,
 	taskInspector interfaces.TaskInspector,
 	taskPendingRepo interfaces.TaskPendingOpsRepository,
@@ -101,7 +99,6 @@ func NewKnowledgeBaseService(repo interfaces.KnowledgeBaseRepository,
 		tenantRepo:      tenantRepo,
 		fileSvc:         fileSvc,
 		storageResolver: storageResolver,
-		graphEngine:     graphEngine,
 		asynqClient:     asynqClient,
 		taskInspector:   taskInspector,
 		taskPendingRepo: taskPendingRepo,
@@ -134,6 +131,9 @@ func (s *knowledgeBaseService) CreateKnowledgeBase(ctx context.Context,
 	kb *types.KnowledgeBase,
 ) (*types.KnowledgeBase, error) {
 	// Generate UUID and set creation timestamps
+	if kb.IndexingStrategy.GraphEnabled || (kb.ExtractConfig != nil && kb.ExtractConfig.Enabled) {
+		return nil, apperrors.NewBadRequestError("Entity graph indexing is no longer supported")
+	}
 	if kb.ID == "" {
 		kb.ID = uuid.New().String()
 	}
@@ -584,6 +584,10 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 	}
 
 	logger.Infof(ctx, "Updating knowledge base, ID: %s, name: %s", id, name)
+	if config != nil && ((config.IndexingStrategy != nil && config.IndexingStrategy.GraphEnabled) ||
+		(config.ExtractConfig != nil && config.ExtractConfig.Enabled)) {
+		return nil, apperrors.NewBadRequestError("Entity graph indexing is no longer supported")
+	}
 
 	// Get existing knowledge base
 	kb, err := s.repo.GetKnowledgeBaseByID(ctx, id)
@@ -649,12 +653,6 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 			// wiki-specific tunables (synthesis model, granularity, …) have a home.
 			if kb.WikiConfig == nil && config.IndexingStrategy.WikiEnabled {
 				kb.WikiConfig = &types.WikiConfig{}
-			}
-			// Sync GraphEnabled → ExtractConfig
-			if kb.ExtractConfig != nil {
-				kb.ExtractConfig.Enabled = config.IndexingStrategy.GraphEnabled
-			} else if config.IndexingStrategy.GraphEnabled {
-				kb.ExtractConfig = &types.ExtractConfig{Enabled: true}
 			}
 		}
 		if config.EmbeddingModelID != nil {
@@ -903,7 +901,6 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 		EffectiveEngines: tenantInfo.GetEffectiveEngines(),
 		VectorStoreID:    vectorStoreIDSnapshot, // snapshot taken before soft-delete
 	}
-	langfuse.InjectTracing(ctx, &payload)
 
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -1096,21 +1093,6 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 		if storageAdjust != 0 {
 			if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantID, storageAdjust); err != nil {
 				logger.Warnf(ctx, "Failed to adjust tenant storage: %v", err)
-			}
-		}
-
-		// Delete knowledge graph data
-		logger.Infof(ctx, "Deleting knowledge graph data")
-		namespaces := make([]types.NameSpace, 0, len(knowledgeList))
-		for _, knowledge := range knowledgeList {
-			namespaces = append(namespaces, types.NameSpace{
-				KnowledgeBase: knowledge.KnowledgeBaseID,
-				Knowledge:     knowledge.ID,
-			})
-		}
-		if s.graphEngine != nil && len(namespaces) > 0 {
-			if err := s.graphEngine.DelGraph(ctx, namespaces); err != nil {
-				logger.Warnf(ctx, "Failed to delete knowledge graph: %v", err)
 			}
 		}
 

@@ -247,7 +247,6 @@ const (
 // bare context, so anything the request knew and the payload does not carry is
 // simply gone by the time the handler runs.
 type MemoryExtractPayload struct {
-	TracingContext
 	TenantID  uint64 `json:"tenant_id"`
 	SubjectID string `json:"subject_id"`
 	SessionID string `json:"session_id"`
@@ -264,7 +263,6 @@ type MemoryExtractPayload struct {
 
 // ExtractChunkPayload represents the extract chunk task payload
 type ExtractChunkPayload struct {
-	TracingContext
 	TenantID uint64 `json:"tenant_id"`
 	ChunkID  string `json:"chunk_id"`
 	ModelID  string `json:"model_id"`
@@ -282,7 +280,6 @@ type ExtractChunkPayload struct {
 
 // DocumentProcessPayload represents the document process task payload
 type DocumentProcessPayload struct {
-	TracingContext
 	Replacement              *DocumentReplacement `json:"replacement,omitempty"`
 	RequestId                string               `json:"request_id"`
 	TenantID                 uint64               `json:"tenant_id"`
@@ -318,7 +315,6 @@ type DocumentReplacement struct {
 
 // FAQImportPayload represents the FAQ import task payload (including dry run mode)
 type FAQImportPayload struct {
-	TracingContext
 	TenantID    uint64            `json:"tenant_id"`
 	TaskID      string            `json:"task_id"`
 	KBID        string            `json:"kb_id"`
@@ -335,7 +331,6 @@ type FAQImportPayload struct {
 
 // QuestionGenerationPayload represents the question generation task payload
 type QuestionGenerationPayload struct {
-	TracingContext
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 	KnowledgeID     string `json:"knowledge_id"`
@@ -379,7 +374,6 @@ type QuestionGenerationPayload struct {
 
 // SummaryGenerationPayload represents the summary generation task payload
 type SummaryGenerationPayload struct {
-	TracingContext
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 	KnowledgeID     string `json:"knowledge_id"`
@@ -396,7 +390,6 @@ type SummaryGenerationPayload struct {
 
 // KBClonePayload represents the knowledge base clone task payload
 type KBClonePayload struct {
-	TracingContext
 	TenantID  uint64        `json:"tenant_id"`
 	TaskID    string        `json:"task_id"`
 	SourceID  string        `json:"source_id"`
@@ -411,7 +404,6 @@ type KBClonePayload struct {
 
 // IndexDeletePayload represents the index delete task payload
 type IndexDeletePayload struct {
-	TracingContext
 	TenantID         uint64                  `json:"tenant_id"`
 	KnowledgeBaseID  string                  `json:"knowledge_base_id"`
 	EmbeddingModelID string                  `json:"embedding_model_id"`
@@ -426,7 +418,6 @@ type IndexDeletePayload struct {
 
 // KBDeletePayload represents the knowledge base delete task payload
 type KBDeletePayload struct {
-	TracingContext
 	TenantID         uint64                  `json:"tenant_id"`
 	KnowledgeBaseID  string                  `json:"knowledge_base_id"`
 	DataSourceIDs    []string                `json:"data_source_ids,omitempty"`
@@ -439,7 +430,6 @@ type KBDeletePayload struct {
 
 // KnowledgeListDeletePayload represents the batch knowledge delete task payload
 type KnowledgeListDeletePayload struct {
-	TracingContext
 	TenantID        uint64        `json:"tenant_id"`
 	KnowledgeIDs    []string      `json:"knowledge_ids"`
 	Initiator       TaskInitiator `json:"initiator,omitempty"`
@@ -449,7 +439,6 @@ type KnowledgeListDeletePayload struct {
 
 // KnowledgeListReparsePayload represents the batch knowledge reparse task payload
 type KnowledgeListReparsePayload struct {
-	TracingContext
 	KnowledgeBaseID string                     `json:"knowledge_base_id,omitempty"`
 	TenantID        uint64                     `json:"tenant_id"`
 	KnowledgeIDs    []string                   `json:"knowledge_ids"`
@@ -462,7 +451,6 @@ type KnowledgeListReparsePayload struct {
 // is a separate task type rather than a mode of the reparse task so that a
 // worker that predates it cannot pick it up and run a full reparse instead.
 type KnowledgeListReembedPayload struct {
-	TracingContext
 	KnowledgeBaseID string        `json:"knowledge_base_id"`
 	TenantID        uint64        `json:"tenant_id"`
 	KnowledgeIDs    []string      `json:"knowledge_ids"`
@@ -481,7 +469,6 @@ const (
 
 // KnowledgeMovePayload represents the knowledge move task payload
 type KnowledgeMovePayload struct {
-	TracingContext
 	TenantID     uint64        `json:"tenant_id"`
 	TaskID       string        `json:"task_id"`
 	KnowledgeIDs []string      `json:"knowledge_ids"`
@@ -511,7 +498,6 @@ type KnowledgeMoveProgress struct {
 // ManualProcessPayload represents the manual knowledge processing task payload.
 // Used for both create (publish) and update operations.
 type ManualProcessPayload struct {
-	TracingContext
 	RequestId       string `json:"request_id"`
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeID     string `json:"knowledge_id"`
@@ -523,7 +509,6 @@ type ManualProcessPayload struct {
 
 // ImageMultimodalPayload represents the image multimodal processing task payload.
 type ImageMultimodalPayload struct {
-	TracingContext
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeID     string `json:"knowledge_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
@@ -583,7 +568,6 @@ type ImageMultimodalPayload struct {
 
 // KnowledgePostProcessPayload represents the knowledge post process task payload.
 type KnowledgePostProcessPayload struct {
-	TracingContext
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeID     string `json:"knowledge_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
@@ -594,7 +578,6 @@ type KnowledgePostProcessPayload struct {
 // KnowledgeAutoTagPayload identifies a document whose parsed content should be
 // classified against the latest set of existing tags in its knowledge base.
 type KnowledgeAutoTagPayload struct {
-	TracingContext
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeID     string `json:"knowledge_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
@@ -606,7 +589,6 @@ type KnowledgeAutoTagPayload struct {
 // description of one knowledge base from its current document profiles.
 // Force bypasses the aggregate-hash short circuit (manual regeneration).
 type KnowledgeBaseProfilePayload struct {
-	TracingContext
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 	Language        string `json:"language,omitempty"`

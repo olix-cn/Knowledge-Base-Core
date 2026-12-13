@@ -44,6 +44,7 @@ type parameters struct {
 }
 
 type response struct {
+	Usage  api.ProviderUsage `json:"usage"`
 	Output struct {
 		Results []struct {
 			Index          *int     `json:"index"`
@@ -97,6 +98,7 @@ func (c *Client) Rerank(ctx context.Context, query string, documents []string) (
 	if err := c.cfg.Endpoint.PostJSON(ctx, url, body, &decoded); err != nil {
 		return nil, err
 	}
+	decoded.Usage.Record(ctx, "rerank", c.cfg.Endpoint.Model)
 	if decoded.Code != "" {
 		return nil, fmt.Errorf("DashScope rerank error %s: %s", decoded.Code, decoded.Message)
 	}

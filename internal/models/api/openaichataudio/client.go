@@ -122,6 +122,7 @@ type response struct {
 	} `json:"choices"`
 	// Usage.Seconds is the audio length, which Alibaba reports.
 	Usage struct {
+		api.ProviderUsage
 		Seconds float64 `json:"seconds"`
 	} `json:"usage"`
 	Error *struct {
@@ -140,6 +141,7 @@ func (c *Client) Transcribe(ctx context.Context, req api.TranscriptionRequest) (
 	if err != nil {
 		return nil, err
 	}
+	decoded.Usage.Record(ctx, "asr", c.cfg.Endpoint.Model)
 	if decoded.Error != nil && decoded.Error.Message != "" {
 		return nil, fmt.Errorf("transcription API error: %s", decoded.Error.Message)
 	}

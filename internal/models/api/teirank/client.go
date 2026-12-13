@@ -75,6 +75,7 @@ func (c *Client) Rerank(ctx context.Context, query string, documents []string) (
 	if err := c.cfg.Endpoint.PostJSON(ctx, c.url(), c.BuildRequestBody(query, documents), &decoded); err != nil {
 		return nil, err
 	}
+	api.ProviderUsage{}.Record(ctx, "rerank", c.cfg.Endpoint.Model)
 	if len(decoded) != len(documents) {
 		return nil, fmt.Errorf("TEI returned %d ranks for %d documents", len(decoded), len(documents))
 	}

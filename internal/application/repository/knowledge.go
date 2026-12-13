@@ -48,6 +48,8 @@ type knowledgeRepository struct {
 	db *gorm.DB
 }
 
+func (r *knowledgeRepository) RetirementStore() *SourceOperations { return NewSourceOperations(r.db) }
+
 // NewKnowledgeRepository creates a new knowledge repository
 func NewKnowledgeRepository(db *gorm.DB) interfaces.KnowledgeRepository {
 	return &knowledgeRepository{db: db}
@@ -634,12 +636,20 @@ func (r *knowledgeRepository) UpdateKnowledgeColumns(
 }
 
 func (r *knowledgeRepository) UpdateSourceVersion(ctx context.Context, current *types.Knowledge, values map[string]interface{}) (bool, error) {
-	result := r.db.WithContext(ctx).Model(&types.Knowledge{}).
-		Where("tenant_id = ? AND id = ? AND file_path = ? AND file_hash = ?",
-			current.TenantID, current.ID, current.FilePath, current.FileHash).
-		Where("parse_status = ? AND updated_at = ?", current.ParseStatus, current.UpdatedAt).
-		Updates(values)
-	return result.RowsAffected == 1, result.Error
+	updated := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&types.Knowledge{}).
+			Where("tenant_id = ? AND id = ? AND file_path = ? AND file_hash = ?",
+				current.TenantID, current.ID, current.FilePath, current.FileHash).
+			Where("parse_status = ? AND updated_at = ?", current.ParseStatus, current.UpdatedAt).
+			Updates(values)
+		if result.Error != nil || result.RowsAffected != 1 {
+			return result.Error
+		}
+		updated = true
+		return updateSourceOperation(tx, current, values)
+	})
+	return updated && err == nil, err
 }
 
 // PublishChunks commits the source, visible chunks and both usage counters
@@ -658,10 +668,16 @@ func (r *knowledgeRepository) PublishChunks(ctx context.Context, current *types.
 			return ErrChunkRevisionConflict
 		}
 		cr := &chunkRepository{db: tx}
+		if err := planRetirement(tx, current, values, retired); err != nil {
+			return err
+		}
 		if err := cr.DeleteChunks(ctx, current.TenantID, retired); err != nil {
 			return err
 		}
 		if err := cr.CreateChunks(ctx, added); err != nil {
+			return err
+		}
+		if err := updateSourceOperation(tx, current, values); err != nil {
 			return err
 		}
 		return adjustPublishedStorage(tx, current.TenantID, size-current.StorageSize)

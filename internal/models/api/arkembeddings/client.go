@@ -41,7 +41,8 @@ type Client struct {
 func New(cfg Config) *Client { return &Client{cfg: cfg} }
 
 type response struct {
-	Data struct {
+	Usage api.ProviderUsage `json:"usage"`
+	Data  struct {
 		Embedding []float32 `json:"embedding"`
 		Object    string    `json:"object"`
 	} `json:"data"`
@@ -130,6 +131,7 @@ func (c *Client) post(ctx context.Context, body map[string]any) ([][]float32, er
 	if err != nil {
 		return nil, err
 	}
+	decoded.Usage.Record(ctx, "embedding", c.cfg.Endpoint.Model)
 	if decoded.Error != nil && decoded.Error.Message != "" {
 		return nil, fmt.Errorf("ark embedding error %s: %s", decoded.Error.Code, decoded.Error.Message)
 	}

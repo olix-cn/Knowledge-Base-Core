@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"knowledge-base-core/internal/models/rerank"
 	"knowledge-base-core/internal/reranking"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -84,7 +84,12 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 	// Get rerank model from service. A model that cannot be loaded (deleted,
 	// misconfigured) degrades to retrieval order like a failed rerank call,
 	// as the search APIs do, rather than failing every turn of the session.
-	rerankModel, err := p.modelService.GetRerankModel(ctx, pipeline.RerankModelID)
+	rerankModel, err := func() (rerank.Reranker, error) {
+		if r := Request(ctx); r != nil && r.Model != nil && r.ModelID == pipeline.RerankModelID {
+			return r.Model, nil
+		}
+		return p.modelService.GetRerankModel(ctx, pipeline.RerankModelID)
+	}()
 	if err != nil {
 		diag.Outcome = types.RerankOutcomeModelUnavailable
 		diag.Error = err.Error()
@@ -94,18 +99,6 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 		})
 		return next()
 	}
-
-	rerankCtx, rerankSpan := langfuse.GetManager().StartSpan(ctx, langfuse.SpanOptions{
-		Name: "rerank",
-		Input: map[string]interface{}{
-			"query":           pipeline.Query,
-			"candidate_count": len(pipeline.SearchResult),
-			"rerank_model_id": pipeline.RerankModelID,
-			"threshold":       pipeline.RerankThreshold,
-			"rerank_top_k":    pipeline.RerankTopK,
-		},
-	})
-	ctx = rerankCtx
 
 	logRerankInputScoreSample(ctx, pipeline.SearchResult)
 	p.skipDisabledGeneratedQuestions(ctx, pipeline.SearchResult)
@@ -132,11 +125,6 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 			"candidate_cnt": diag.CandidateCount,
 		})
 		pipeline.SearchResult = res.Results
-		rerankSpan.Finish(map[string]interface{}{
-			"stage":           "api_error_fallback",
-			"candidate_count": diag.CandidateCount,
-			"error":           diag.Error,
-		}, nil, nil)
 		return next()
 	}
 
@@ -149,7 +137,6 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 			"final_score": fmt.Sprintf("%.4f", res.Scored[i].Score),
 		})
 	}
-	rerankSpan.Finish(buildRerankSpanOutput(res, pipeline), nil, nil)
 
 	if len(pipeline.RerankResult) == 0 {
 		pipelineWarn(ctx, "Rerank", "output", map[string]interface{}{
@@ -181,49 +168,6 @@ func (p *PluginRerank) OnEvent(ctx context.Context,
 	return next()
 }
 
-func buildRerankSpanOutput(res *reranking.Result, pipeline *types.RetrievalPipeline) map[string]interface{} {
-	candidates, passages, modelScores := res.Candidates, res.Passages, res.ModelScores
-	modelRows := make([]map[string]interface{}, 0, len(modelScores))
-	for i, rr := range modelScores {
-		row := map[string]interface{}{
-			"rank":        i + 1,
-			"index":       rr.Index,
-			"model_score": rr.RelevanceScore,
-		}
-		if rr.Index >= 0 && rr.Index < len(candidates) {
-			row["chunk_id"] = candidates[rr.Index].ID
-			row["knowledge_id"] = candidates[rr.Index].KnowledgeID
-			row["knowledge_title"] = candidates[rr.Index].KnowledgeTitle
-			row["match_type"] = candidates[rr.Index].MatchType
-			row["retrieval_score"] = candidates[rr.Index].Score
-			if rr.Index < len(passages) {
-				row["preview"] = langfuse.TruncateRunes(passages[rr.Index], 160)
-			}
-		}
-		modelRows = append(modelRows, row)
-	}
-
-	out := map[string]interface{}{
-		"candidate_count":     len(candidates),
-		"model_result_count":  len(modelScores),
-		"composite_count":     len(res.Scored),
-		"final_count":         len(res.Results),
-		"threshold":           pipeline.RerankThreshold,
-		"effective_threshold": res.Diagnostics.EffectiveThreshold,
-		"rerank_top_k":        pipeline.RerankTopK,
-		"outcome":             res.Diagnostics.Outcome,
-		"threshold_degraded":  res.Diagnostics.Outcome == types.RerankOutcomeThresholdDegraded,
-		"passages_preview":    langfuse.SummarizePassagePreviews(candidates, passages, 25),
-		"model_scores":        langfuse.SummarizeRankScores(modelRows, 50),
-		"composite_results":   langfuse.SummarizeSearchResults(res.Scored, 25),
-		"final_results":       langfuse.SummarizeSearchResults(res.Results, 25),
-	}
-	if len(modelScores) > 50 {
-		out["model_scores_truncated"] = len(modelScores) - 50
-	}
-	return out
-}
-
 // skipDisabledGeneratedQuestions applies the live question-generation switch
 // to passages that were added after hybrid search, such as graph hits.
 func (p *PluginRerank) skipDisabledGeneratedQuestions(ctx context.Context, results []*types.SearchResult) {
@@ -234,7 +178,7 @@ func (p *PluginRerank) skipDisabledGeneratedQuestions(ctx context.Context, resul
 	if len(ids) == 0 {
 		return
 	}
-	kbs, err := p.kbService.GetKnowledgeBasesByIDsOnly(ctx, ids)
+	kbs, err := LoadBases(ctx, ids, p.kbService.GetKnowledgeBasesByIDsOnly)
 	if err != nil {
 		pipelineWarn(ctx, "Rerank", "question_generation_lookup", map[string]interface{}{
 			"error": err.Error(),

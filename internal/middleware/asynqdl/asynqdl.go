@@ -5,12 +5,6 @@
 // without it, archived tasks live only inside Redis with the asynq
 // inspector CLI as the sole readable surface. With it, operators can
 // SQL-query failures by task type, scope, or tenant.
-//
-// The package is intentionally separate from /internal/middleware (which
-// is gin-only) and from /internal/tracing/langfuse (which has its own
-// mux.Use). Putting it in its own package keeps the import graph tidy:
-// it depends on types/interfaces and asynq, nothing else inside the
-// project.
 package asynqdl
 
 import (
@@ -28,7 +22,7 @@ import (
 // Middleware returns an asynq.MiddlewareFunc that records dead-lettered
 // tasks. It is safe to install before any other asynq middleware: the
 // inner handler's return value is forwarded verbatim, so every layer
-// (langfuse tracing, business handlers) still sees the original
+// (business handlers) still sees the original
 // error/result.
 //
 // Behaviour:

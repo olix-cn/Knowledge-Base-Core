@@ -294,12 +294,12 @@ func TestImageEmbeddingRefusesWhatTheVendorDocumentsItWillNotTake(t *testing.T) 
 	assert.Empty(t, up.requests)
 }
 
-// The factory adds the debug and Langfuse decorators only when those are
+// The factory adds the debug decorator only when those are
 // switched on, so the image side through them is exercised here directly.
 func TestImageEmbeddingPassesThroughEveryDecorator(t *testing.T) {
 	up := newUpstream(t)
 	inner := imageEmbedder(t, up, "jina", "jina-embeddings-v4", "/v1", nil)
-	wrapped := &debugEmbedder{inner: &langfuseEmbedder{inner: inner}}
+	wrapped := &debugEmbedder{inner: inner}
 
 	ie, ok := AsImageEmbedder(wrapped)
 	require.True(t, ok)
@@ -309,7 +309,7 @@ func TestImageEmbeddingPassesThroughEveryDecorator(t *testing.T) {
 	assert.Equal(t, [][]float32{{1}, {2}}, got)
 
 	textOnly := imageEmbedder(t, up, "openai", "text-embedding-3-small", "/v1", nil)
-	text := &debugEmbedder{inner: &langfuseEmbedder{inner: textOnly}}
+	text := &debugEmbedder{inner: textOnly}
 	_, ok = AsImageEmbedder(text)
 	assert.False(t, ok)
 	assert.Equal(t, ImageLimits{}, text.ImageLimits())

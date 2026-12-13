@@ -16,12 +16,10 @@ import (
 	"knowledge-base-core/internal/application/repository"
 	chatpipeline "knowledge-base-core/internal/application/service/chat_pipeline"
 	"knowledge-base-core/internal/application/service/retriever"
-	"knowledge-base-core/internal/config"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/chat"
 	"knowledge-base-core/internal/models/embedding"
 	"knowledge-base-core/internal/tabular"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -83,50 +81,6 @@ Please output in the following format (one paragraph per column):
 - Write descriptions in the same language as the data content`
 )
 
-// NewChunkExtractTask creates a new chunk extract task. It returns
-// (enqueued, err): enqueued is true only when a task was actually placed on
-// the queue. When NEO4J is disabled the call is a no-op and returns
-// (false, nil) — callers that seeded a pending-subtask counter for this chunk
-// MUST release that slot, otherwise the parent knowledge stays stuck in
-// "finalizing" forever (the graph subtask it's waiting on was never enqueued).
-func NewChunkExtractTask(
-	ctx context.Context,
-	client interfaces.TaskEnqueuer,
-	tenantID uint64,
-	chunkID string,
-	modelID string,
-	knowledgeID string,
-	attempt int,
-	chunkIndex int,
-) (bool, error) {
-	if strings.ToLower(os.Getenv("NEO4J_ENABLE")) != "true" {
-		logger.Warn(ctx, "NEO4J is not enabled, skip chunk extract task")
-		return false, nil
-	}
-	taskPayload := types.ExtractChunkPayload{
-		TenantID:    tenantID,
-		ChunkID:     chunkID,
-		ModelID:     modelID,
-		KnowledgeID: knowledgeID,
-		Attempt:     attempt,
-		ChunkIndex:  chunkIndex,
-	}
-	langfuse.InjectTracing(ctx, &taskPayload)
-	payload, err := json.Marshal(taskPayload)
-	if err != nil {
-		return false, err
-	}
-	task := asynq.NewTask(types.TypeChunkExtract, payload,
-		asynq.Queue(types.QueueGraph), asynq.MaxRetry(3), asynq.Timeout(30*time.Minute))
-	info, err := client.Enqueue(task)
-	if err != nil {
-		logger.Errorf(ctx, "failed to enqueue task: %v", err)
-		return false, fmt.Errorf("failed to enqueue task: %v", err)
-	}
-	logger.Infof(ctx, "enqueued task: id=%s queue=%s chunk=%s", info.ID, info.Queue, chunkID)
-	return true, nil
-}
-
 // NewTableExtractTask creates a new table extract task
 func NewDataTableSummaryTask(
 	ctx context.Context,
@@ -142,7 +96,6 @@ func NewDataTableSummaryTask(
 		SummaryModel:   summaryModel,
 		EmbeddingModel: embeddingModel,
 	}
-	langfuse.InjectTracing(ctx, &taskPayload)
 	payload, err := json.Marshal(taskPayload)
 	if err != nil {
 		return err
@@ -195,24 +148,8 @@ type ChunkExtractService struct {
 }
 
 // NewChunkExtractService creates a new chunk extract service
-func NewChunkExtractService(
-	config *config.Config,
-	modelService interfaces.ModelService,
-	knowledgeBaseRepo interfaces.KnowledgeBaseRepository,
-	knowledgeRepo interfaces.KnowledgeRepository,
-	chunkRepo interfaces.ChunkRepository,
-	graphEngine interfaces.RetrieveGraphRepository,
-	spanTracker SpanTracker,
-) interfaces.TaskHandler {
-	return &ChunkExtractService{
-		template:          config.ExtractManager.ExtractGraph,
-		modelService:      modelService,
-		knowledgeBaseRepo: knowledgeBaseRepo,
-		knowledgeRepo:     knowledgeRepo,
-		chunkRepo:         chunkRepo,
-		graphEngine:       graphEngine,
-		spanTracker:       spanTracker,
-	}
+func NewChunkExtractService(knowledgeRepo interfaces.KnowledgeRepository, spanTracker SpanTracker) interfaces.TaskHandler {
+	return &ChunkExtractService{knowledgeRepo: knowledgeRepo, spanTracker: spanTracker}
 }
 
 func (s *ChunkExtractService) tracker() SpanTracker {
@@ -281,6 +218,10 @@ func (s *ChunkExtractService) Handle(ctx context.Context, t *asynq.Task) error {
 		}
 	}()
 
+	// Drain a pre-upgrade task without starting a new model call.
+	if s.modelService == nil {
+		return nil
+	}
 	// Short-circuit when the parent knowledge has been cancelled / deleted.
 	// Each graph extract is per-chunk and runs one LLM call — the most
 	// expensive enrichment fan-out in the pipeline. Skipping on cancel
@@ -419,7 +360,6 @@ func (s *ChunkExtractService) Handle(ctx context.Context, t *asynq.Task) error {
 
 // DataTableExtractPayload represents the table extract task payload
 type DataTableSummaryPayload struct {
-	types.TracingContext
 	TenantID       uint64 `json:"tenant_id"`
 	KnowledgeID    string `json:"knowledge_id"`
 	SummaryModel   string `json:"summary_model"`

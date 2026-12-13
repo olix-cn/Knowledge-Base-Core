@@ -12,11 +12,12 @@ import (
 )
 
 func TestCoreRoutesKeepKnowledgeAndDropUIHelpers(t *testing.T) {
+	t.Setenv("KB_CORE_AGENT_TOOLS_ENABLED", "true")
+	t.Setenv("KB_CORE_INITIALIZATION_ENABLED", "true")
 	gin.SetMode(gin.TestMode)
 	r := NewRouter(RouterParams{
 		Config:           &config.Config{},
 		FAQHandler:       &handler.FAQHandler{},
-		GraphHandler:     &handler.GraphSearchHandler{},
 		WikiHandler:      &handler.WikiPageHandler{},
 		ModelCredentials: &handler.ModelCredentialsHandler{},
 		AuditHandler:     &handler.AuditLogHandler{},
@@ -24,6 +25,10 @@ func TestCoreRoutesKeepKnowledgeAndDropUIHelpers(t *testing.T) {
 
 	for _, route := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/knowledge-search"},
+		{http.MethodGet, "/api/v1/knowledge-bases/kb/token-usage"},
+		{http.MethodGet, "/api/v1/knowledge-bases/kb/consistency"},
+		{http.MethodGet, "/api/v1/operations/op1"},
+		{http.MethodGet, "/api/v1/system/admin/runtime/metrics"},
 		{http.MethodPost, "/api/v1/knowledge-tools/read_document"},
 		{http.MethodPost, "/api/v1/knowledge-wiki-issues"},
 		{http.MethodPost, "/api/v1/knowledge-bases/kb/knowledge/file"},
@@ -31,7 +36,6 @@ func TestCoreRoutesKeepKnowledgeAndDropUIHelpers(t *testing.T) {
 		{http.MethodGet, "/api/v1/faq/import/progress/task/failed-entries"},
 		{http.MethodGet, "/api/v1/knowledgebase/kb/wiki/pages"},
 		{http.MethodGet, "/api/v1/knowledgebase/kb/wiki/graph"},
-		{http.MethodPost, "/api/v1/knowledge-bases/kb/graph-search"},
 		{http.MethodPost, "/api/v1/initialization/extract/text-relation"},
 		{http.MethodPost, "/api/v1/datasource/source/sync"},
 		{http.MethodGet, "/api/v1/system/admin/runtime/queues"},
@@ -43,6 +47,7 @@ func TestCoreRoutesKeepKnowledgeAndDropUIHelpers(t *testing.T) {
 
 	for _, route := range []struct{ method, path string }{
 		{http.MethodPut, "/api/v1/knowledge-bases/kb/pin"},
+		{http.MethodPost, "/api/v1/knowledge-bases/kb/graph-search"},
 		{http.MethodPut, "/api/v1/knowledge-bases/kb/faq/import/last-result/display"},
 		{http.MethodPost, "/api/v1/initialization/extract/fabri-tag"},
 		{http.MethodPost, "/api/v1/initialization/extract/fabri-text"},
@@ -50,5 +55,20 @@ func TestCoreRoutesKeepKnowledgeAndDropUIHelpers(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(route.method, route.path, nil))
 		require.Equal(t, http.StatusNotFound, w.Code, "%s %s", route.method, route.path)
+	}
+}
+
+func TestCoreMinimalRoutes(t *testing.T) {
+	for _, name := range []string{"AGENT_TOOLS", "INITIALIZATION", "CHUNK_PREVIEW", "DATASOURCE_SCHEDULER"} {
+		t.Setenv("KB_CORE_"+name+"_ENABLED", "false")
+		require.False(t, ModuleEnabled(name))
+	}
+	r := NewRouter(RouterParams{Config: &config.Config{}, FAQHandler: &handler.FAQHandler{}, WikiHandler: &handler.WikiPageHandler{},
+		ModelCredentials: &handler.ModelCredentialsHandler{}, AuditHandler: &handler.AuditLogHandler{}})
+	for path, status := range map[string]int{"/api/v1/knowledge-search": 401, "/api/v1/knowledge-tools/read_document": 404,
+		"/api/v1/initialization/extract/text-relation": 404, "/api/v1/chunker/preview": 404} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
+		require.Equal(t, status, w.Code, path)
 	}
 }

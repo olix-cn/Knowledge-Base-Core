@@ -66,6 +66,11 @@ func (c *Client) url() string {
 }
 
 type response struct {
+	UsageMetadata struct {
+		Prompt int `json:"promptTokenCount"`
+		Total  int `json:"totalTokenCount"`
+	} `json:"usageMetadata"`
+	Usage      api.ProviderUsage `json:"usage"`
 	Embeddings []struct {
 		Values []float32 `json:"values"`
 	} `json:"embeddings"`
@@ -150,6 +155,11 @@ func (c *Client) post(ctx context.Context, body map[string]any, want int) ([][]f
 	if err != nil {
 		return nil, err
 	}
+	if decoded.Usage == (api.ProviderUsage{}) {
+		decoded.Usage.PromptTokens = decoded.UsageMetadata.Prompt
+		decoded.Usage.TotalTokens = decoded.UsageMetadata.Total
+	}
+	decoded.Usage.Record(ctx, "embedding", c.cfg.Endpoint.Model)
 	if decoded.Error != nil && decoded.Error.Message != "" {
 		return nil, fmt.Errorf("gemini embedding error: %s", decoded.Error.Message)
 	}

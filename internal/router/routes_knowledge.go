@@ -233,6 +233,8 @@ func RegisterKnowledgeBaseRoutes(r *gin.RouterGroup, handler *handler.KnowledgeB
 		kb.GET("", g.Viewer(), handler.ListKnowledgeBases)
 		// 获取知识库详情 — Viewer+ 且对 KB 有 read 权限
 		kb.GET("/:id", g.Viewer(), g.KBAccessRead("id"), handler.GetKnowledgeBase)
+		kbManagement.GET("/:id/token-usage", g.OwnedKBOrAdmin(), g.KBAccessRead("id"), handler.TokenUsage)
+		kbManagement.GET("/:id/consistency", g.OwnedKBOrAdmin(), g.KBAccessRead("id"), handler.Consistency)
 		// 更新/删除知识库 — 两层正交鉴权，缺一不可：
 		//   OwnedKBOrAdmin  管「租户内」归属：非创建者的 Contributor 改不了
 		//                   同事的 KB（跨租户 KB 在此走 lookup=NotFound → 交给

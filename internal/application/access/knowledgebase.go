@@ -46,7 +46,7 @@ func (a *KBAccess) Context(ctx context.Context) context.Context {
 	if types.CallerFromContext(scoped) != a.Caller.Normalize() {
 		return ctx
 	}
-	return types.WithExecutionTenant(scoped, a.EffectiveTenantID)
+	return types.WithUsageScope(types.WithExecutionTenant(scoped, a.EffectiveTenantID), a.KnowledgeBase.ID)
 }
 
 // WithGrant carries this authorization without changing execution scope.

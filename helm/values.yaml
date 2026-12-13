@@ -112,6 +112,11 @@ app:
     GIN_MODE: release
     # -- Retrieval driver: postgres, elasticsearch_v7, elasticsearch_v8, qdrant
     RETRIEVE_DRIVER: postgres
+    KB_CORE_SEARCH_CONCURRENCY: "4"
+    KB_CORE_INITIALIZATION_ENABLED: "true"
+    KB_CORE_CHUNK_PREVIEW_ENABLED: "true"
+    KB_CORE_AGENT_TOOLS_ENABLED: "true"
+    KB_CORE_DATASOURCE_SCHEDULER_ENABLED: "true"
     # -- Storage type: local, minio, cos, tos, s3
     STORAGE_TYPE: local
     LOCAL_STORAGE_BASE_DIR: /data/files
@@ -145,7 +150,7 @@ app:
   # -- Readiness probe configuration
   readinessProbe:
     httpGet:
-      path: /health
+      path: /ready
       port: http
     initialDelaySeconds: 10
     periodSeconds: 5
@@ -439,59 +444,6 @@ minio:
   persistence:
     enabled: true
     size: 20Gi
-
-# -- Neo4j configuration (Knowledge Graph)
-# Equivalent to: docker compose --profile neo4j
-# Required for GraphRAG feature (sets NEO4J_ENABLE=true automatically when enabled)
-neo4j:
-  # -- Enable Neo4j for GraphRAG
-  enabled: false
-
-  service:
-    # -- Service name override (empty keeps "neo4j")
-    name: ""
-
-  image:
-    # -- Image repository
-    repository: neo4j
-    # -- Image tag (matches docker-compose.yml)
-    tag: "2025.10.1"
-
-  # -- Neo4j authentication username
-  username: neo4j
-  # -- Neo4j authentication password (REQUIRED if enabled)
-  password: ""
-
-  # -- Resource requests and limits
-  resources:
-    requests:
-      cpu: 100m
-      memory: 512Mi
-    limits:
-      cpu: "1"
-      memory: 2Gi
-
-  # -- Container security context
-  securityContext:
-    allowPrivilegeEscalation: false
-
-  # -- Persistence configuration
-  persistence:
-    # -- Enable persistence
-    enabled: true
-    # -- Size of the PVC
-    size: 10Gi
-    # -- Use existing PVC (leave empty to create new)
-    existingClaim: ""
-
-  # -- Node selector
-  nodeSelector: {}
-
-  # -- Tolerations
-  tolerations: []
-
-  # -- Affinity rules
-  affinity: {}
 
 # -- Qdrant configuration (Vector Database)
 # Equivalent to: docker compose --profile qdrant

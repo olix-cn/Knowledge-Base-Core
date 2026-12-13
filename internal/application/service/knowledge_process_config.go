@@ -46,7 +46,7 @@ func ResolveProcessConfig(kb *types.KnowledgeBase, overrides *types.KnowledgePro
 		VLMConfig:                kb.VLMConfig,
 		ASRConfig:                kb.ASRConfig,
 		QuestionGenerationConfig: defaultQuestionGenerationConfig(kb),
-		GraphEnabled:             kb.IsGraphEnabled(),
+		GraphEnabled:             false,
 		ExtractConfig:            derefExtractConfig(kb.ExtractConfig),
 		ImageAttrsEnabled:        imageCfg.ImageAttrsEnabled,
 		ImageVectorEnabled:       imageCfg.ImageVectorEnabled,
@@ -95,9 +95,6 @@ func ResolveProcessConfig(kb *types.KnowledgeBase, overrides *types.KnowledgePro
 			eff.QuestionGenerationConfig.CustomInstructions = base.CustomInstructions
 		}
 	}
-	if overrides.GraphEnabled != nil {
-		eff.GraphEnabled = *overrides.GraphEnabled
-	}
 	if overrides.ImageAttrsEnabled != nil {
 		eff.ImageAttrsEnabled = *overrides.ImageAttrsEnabled
 		if overrides.ImagePipelineID == nil {
@@ -139,9 +136,6 @@ func ResolveProcessConfig(kb *types.KnowledgeBase, overrides *types.KnowledgePro
 	if overrides.ExtractConfig != nil {
 		eff.ExtractConfig = mergeExtractConfig(eff.ExtractConfig, overrides.ExtractConfig)
 	}
-
-	// Match KnowledgeBase.IsGraphEnabled: graph fan-out requires extract to be on.
-	eff.GraphEnabled = eff.GraphEnabled && eff.ExtractConfig.Enabled
 
 	return eff
 }

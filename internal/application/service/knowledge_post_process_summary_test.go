@@ -39,7 +39,6 @@ func (r *optionalSummaryKnowledgeRepo) CompleteProcessingWithoutSubtasks(context
 }
 
 func TestKnowledgePostProcessOptionalSummary(t *testing.T) {
-	t.Setenv("NEO4J_ENABLE", "true")
 	for _, tt := range []struct {
 		name         string
 		summary      *bool
@@ -63,10 +62,9 @@ func TestKnowledgePostProcessOptionalSummary(t *testing.T) {
 			wantTasks: []string{types.TypeQuestionGeneration},
 		},
 		{
-			name:      "disabled preserves graph extraction",
-			summary:   processConfigBoolPtr(false),
-			graph:     true,
-			wantTasks: []string{types.TypeChunkExtract},
+			name:    "legacy graph setting schedules no work",
+			summary: processConfigBoolPtr(false),
+			graph:   true,
 		},
 		{
 			name:      "disabled preserves wiki generation",

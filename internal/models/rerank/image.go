@@ -9,7 +9,6 @@ import (
 	"golang.org/x/sync/errgroup"
 	"knowledge-base-core/internal/models/api"
 	"knowledge-base-core/internal/models/imageprep"
-	"knowledge-base-core/internal/tracing/langfuse"
 )
 
 // Image is one image document: its bytes and MIME type.
@@ -150,40 +149,4 @@ func (d *debugReranker) RerankImages(ctx context.Context, query string, images [
 	result, err := inner.RerankImages(ctx, query, images)
 	logRerankDebug(ctx, d.inner.GetModelName(), query, describeImages(images), result, err, 0)
 	return result, err
-}
-
-func (l *langfuseReranker) AcceptsImages() bool {
-	_, ok := AsImageReranker(l.inner)
-	return ok
-}
-
-func (l *langfuseReranker) ImageLimits() imageprep.Limits { return imageLimitsOf(l.inner) }
-
-func (l *langfuseReranker) RerankImages(ctx context.Context, query string, images []Image) ([]RankResult, error) {
-	inner, err := imageSide(l.inner)
-	if err != nil {
-		return nil, err
-	}
-	mgr := langfuse.GetManager()
-	if !mgr.Enabled() {
-		return inner.RerankImages(ctx, query, images)
-	}
-	described := describeImages(images)
-	genCtx, gen := mgr.StartGeneration(ctx, langfuse.GenerationOptions{
-		Name:  "rerank.images",
-		Model: l.inner.GetModelName(),
-		Input: map[string]interface{}{
-			"query":          query,
-			"document_count": len(images),
-			"images":         previewDocs(described, langfuseRerankPreviewDocs),
-		},
-		Metadata: map[string]interface{}{"model_id": l.inner.GetModelID()},
-	})
-	results, err := inner.RerankImages(genCtx, query, images)
-	gen.Finish(map[string]interface{}{
-		"results":     summarizeResults(results, described, langfuseRerankMaxScores),
-		"total_count": len(results),
-		"score_stats": scoreStats(results),
-	}, nil, err)
-	return results, err
 }

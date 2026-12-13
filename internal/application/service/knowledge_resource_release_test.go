@@ -169,6 +169,12 @@ func TestCleanupKeepsMarkdownOnlyAttachment(t *testing.T) {
 
 	f := newDocumentWriteFixture(t)
 	f.svc.resourceCatalog = catalog
+	if err := f.db.AutoMigrate(&types.Tenant{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Create(&types.Tenant{ID: 7, Name: "cleanup", StorageUsed: 12}).Error; err != nil {
+		t.Fatal(err)
+	}
 	row, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc")
 	if err != nil {
 		t.Fatalf("load knowledge: %v", err)
@@ -177,6 +183,10 @@ func TestCleanupKeepsMarkdownOnlyAttachment(t *testing.T) {
 	// invisible to the pre-change release set.
 	if err := f.svc.cleanupKnowledgeResources(f.ctx, row); err != nil {
 		t.Fatalf("cleanup: %v", err)
+	}
+	var tenant types.Tenant
+	if err := f.db.First(&tenant, 7).Error; err != nil || tenant.StorageUsed != 7 {
+		t.Fatalf("tenant usage after cleanup = %d, want 7, error = %v", tenant.StorageUsed, err)
 	}
 
 	if len(f.files.deleted) != 0 {

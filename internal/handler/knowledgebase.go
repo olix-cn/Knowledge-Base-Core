@@ -23,7 +23,6 @@ import (
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/middleware"
 	"knowledge-base-core/internal/storageurl"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	"knowledge-base-core/internal/utils"
@@ -505,6 +504,10 @@ func (h *KnowledgeBaseHandler) CreateKnowledgeBase(c *gin.Context) {
 	// A partial indexing_strategy must not turn the omitted pipelines off.
 	// Missing flags keep the defaults: vector and keyword on, wiki and graph off.
 	fillOmittedIndexingFlags(body, &req)
+	if req.IndexingStrategy.GraphEnabled || (req.ExtractConfig != nil && req.ExtractConfig.Enabled) {
+		_ = c.Error(apperrors.NewBadRequestError("Entity graph indexing is no longer supported"))
+		return
+	}
 	if err := validateExtractConfig(req.ExtractConfig); err != nil {
 		logger.Error(ctx, "Invalid extract configuration", err)
 		c.Error(err)
@@ -1421,7 +1424,6 @@ func (h *KnowledgeBaseHandler) CopyKnowledgeBase(c *gin.Context) {
 		Initiator:    types.TaskInitiatorFromContext(ctx),
 		Language:     types.LanguageFromContextOrDefault(ctx),
 	}
-	langfuse.InjectTracing(ctx, &payload)
 
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {

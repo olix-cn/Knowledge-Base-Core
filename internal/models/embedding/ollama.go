@@ -9,6 +9,7 @@ import (
 	ollamaapi "github.com/ollama/ollama/api"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/utils/ollama"
+	"knowledge-base-core/internal/types"
 )
 
 // OllamaEmbedder implements text vectorization functionality using Ollama
@@ -137,6 +138,7 @@ func (e *OllamaEmbedder) BatchEmbed(ctx context.Context, texts []string) ([][]fl
 	}
 
 	logger.GetLogger(ctx).Debugf("Embedding vector retrieval took: %v", time.Since(startTime))
+	types.RecordModelUsage(ctx, "embedding", e.modelName, &types.TokenUsage{PromptTokens: resp.PromptEvalCount})
 	return resp.Embeddings, nil
 }
 

@@ -17,7 +17,6 @@ import (
 	"knowledge-base-core/internal/config"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/chat"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -133,7 +132,6 @@ func requestKnowledgeBaseProfileRefresh(
 		Language:        types.LanguageFromContextOrDefault(ctx),
 		Force:           force,
 	}
-	langfuse.InjectTracing(ctx, &payload)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal knowledge base profile payload: %w", err)

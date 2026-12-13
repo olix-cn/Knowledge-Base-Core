@@ -83,7 +83,8 @@ func (c *Client) BuildRequestBody(query string, documents []string) (map[string]
 }
 
 type response struct {
-	Data *[]result `json:"data"`
+	Usage api.ProviderUsage `json:"usage"`
+	Data  *[]result         `json:"data"`
 }
 
 type result struct {
@@ -103,6 +104,7 @@ func (c *Client) Rerank(
 	if err := c.cfg.Endpoint.PostJSON(ctx, c.url(), body, &decoded); err != nil {
 		return nil, err
 	}
+	decoded.Usage.Record(ctx, "rerank", c.cfg.Endpoint.Model)
 	if decoded.Data == nil {
 		return nil, fmt.Errorf("pinecone rerank response has no data array")
 	}

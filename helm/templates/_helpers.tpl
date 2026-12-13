@@ -151,13 +151,6 @@ Return the Redis image with tag.
 {{- end }}
 
 {{/*
-Return the Neo4j image with tag.
-*/}}
-{{- define "knowledge-base-core.neo4j.image" -}}
-{{- printf "%s:%s" .Values.neo4j.image.repository .Values.neo4j.image.tag }}
-{{- end }}
-
-{{/*
 Create image pull secrets list.
 */}}
 {{- define "knowledge-base-core.imagePullSecrets" -}}

@@ -911,10 +911,6 @@ func (kb *KnowledgeBase) EnsureDefaults() {
 	if kb.IndexingStrategy.IsZero() {
 		kb.IndexingStrategy = DefaultIndexingStrategy()
 	}
-	// Sync legacy ExtractConfig.Enabled → IndexingStrategy.GraphEnabled
-	if kb.ExtractConfig != nil && kb.ExtractConfig.Enabled && !kb.IndexingStrategy.GraphEnabled {
-		kb.IndexingStrategy.GraphEnabled = true
-	}
 }
 
 // KBCapabilities describes the functional features a knowledge base exposes.
@@ -944,7 +940,7 @@ func (kb *KnowledgeBase) Capabilities() KBCapabilities {
 		Vector:  kb.IsVectorEnabled(),
 		Keyword: kb.IsKeywordEnabled(),
 		Wiki:    kb.IsWikiEnabled(),
-		Graph:   kb.IsGraphEnabled(),
+		Graph:   false,
 		FAQ:     kb.Type == KnowledgeBaseTypeFAQ,
 	}
 }

@@ -77,16 +77,13 @@ func (r *shortfallReleaseRepo) FinalizeSubtask(ctx context.Context, id string, a
 // Post-process releases one slot per subtask it planned but could not
 // enqueue. A release that fails for good must not abandon the rest: each
 // remaining slot has no other owner.
-func TestKnowledgePostProcessShortfallReleaseContinuesPastFailure(t *testing.T) {
-	// NEO4J off: the two planned graph-extract slots are never enqueued.
-	t.Setenv("NEO4J_ENABLE", "false")
+func TestKnowledgePostProcessIgnoresLegacyGraphSlots(t *testing.T) {
 	const knowledgeID = "knowledge-shortfall"
 	const kbID = "kb-shortfall"
 	repo := &shortfallReleaseRepo{
 		wikiEnqueueFailureKnowledgeRepo: wikiEnqueueFailureKnowledgeRepo{knowledge: &types.Knowledge{
 			ID: knowledgeID, TenantID: 7, KnowledgeBaseID: kbID, ParseStatus: types.ParseStatusProcessing,
 		}},
-		// The first release exhausts its retries; the second succeeds.
 		flaky: flakyFinalizeRepo{failures: subtaskSlotReleaseAttempts},
 	}
 	chunk := func(id, content string) *types.Chunk {
@@ -117,8 +114,8 @@ func TestKnowledgePostProcessShortfallReleaseContinuesPastFailure(t *testing.T) 
 	err = svc.Handle(context.Background(), asynq.NewTask(types.TypeKnowledgePostProcess, payload))
 
 	require.NoError(t, err)
-	assert.Equal(t, 3, repo.expectedSubtasks, "summary plus two graph slots")
+	assert.Equal(t, 1, repo.expectedSubtasks)
 	assert.Equal(t, []string{types.TypeSummaryGeneration}, queue.taskTypes)
-	assert.Equal(t, subtaskSlotReleaseAttempts+1, repo.flaky.calls)
-	assert.Equal(t, 1, repo.flaky.successes, "the second shortfall slot is still released")
+	assert.Zero(t, repo.flaky.calls)
+	assert.Zero(t, repo.flaky.successes)
 }

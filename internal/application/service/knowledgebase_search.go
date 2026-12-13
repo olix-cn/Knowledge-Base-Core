@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 
+	chatpipeline "knowledge-base-core/internal/application/service/chat_pipeline"
 	"knowledge-base-core/internal/application/service/retriever"
 	apperrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/embedding"
 	"knowledge-base-core/internal/models/imageprep"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	secutils "knowledge-base-core/internal/utils"
 )
@@ -24,8 +24,16 @@ const maxRetrievalPoolSize = 500
 // associated with the given knowledge base. Callers can pre-compute and reuse
 // the result across multiple KBs that share the same embedding model and
 // configured vector dimension to avoid redundant embedding API calls.
+func (s *knowledgeBaseService) queryBase(ctx context.Context, id string) (*types.KnowledgeBase, error) {
+	if r := chatpipeline.Request(ctx); r != nil && r.Bases[id] != nil {
+		copy := *r.Bases[id]
+		return &copy, nil
+	}
+	return s.repo.GetKnowledgeBaseByID(ctx, id)
+}
+
 func (s *knowledgeBaseService) GetQueryEmbedding(ctx context.Context, kbID string, queryText string) ([]float32, error) {
-	kb, err := s.repo.GetKnowledgeBaseByID(ctx, kbID)
+	kb, err := s.queryBase(ctx, kbID)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +73,7 @@ func (s *knowledgeBaseService) GetQueryImageEmbedding(
 	if len(img) == 0 {
 		return nil, fmt.Errorf("query image is empty")
 	}
-	kb, err := s.repo.GetKnowledgeBaseByID(ctx, kbID)
+	kb, err := s.queryBase(ctx, kbID)
 	if err != nil {
 		return nil, err
 	}
@@ -214,6 +222,7 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 	if len(searchKBIDs) == 0 {
 		searchKBIDs = []string{id}
 	}
+	ctx = types.WithUsageScope(ctx, searchKBIDs...)
 
 	// QueryText is user-controlled; sanitize before logging to prevent
 	// CR/LF/tab log injection. Matches the handler-layer sanitization at
@@ -229,7 +238,7 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 	// repository layer so that Organization-shared KBs (owned by a
 	// different tenant) can be loaded here; authorization for each
 	// returned row is enforced explicitly below.
-	kbs, err := s.repo.GetKnowledgeBaseByIDs(ctx, searchKBIDs)
+	kbs, err := chatpipeline.LoadBases(ctx, searchKBIDs, s.repo.GetKnowledgeBaseByIDs)
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"knowledge_base_ids": searchKBIDs,
@@ -317,33 +326,8 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 	// Image vectors are recalled only for KBs that opted in to them.
 	s.applyImageRecall(ctx, kbs, groups, params)
 
-	// Execute retrieval with fan-out + score normalization (multi-store
-	// only) and a langfuse span around the entire retrieve step.
 	logger.Infof(ctx, "Starting multi-store retrieval, group count: %d", len(groups))
-	retrieveCtx, retrieveSpan := langfuse.GetManager().StartSpan(ctx, langfuse.SpanOptions{
-		Name: "retrieve",
-		Input: map[string]interface{}{
-			"query_text":             params.QueryText,
-			"kb_ids":                 searchKBIDs,
-			"knowledge_ids":          params.KnowledgeIDs,
-			"tag_ids":                params.TagIDs,
-			"scope_tag_ids":          params.ScopeTagIDs,
-			"match_count":            matchCount,
-			"vector_threshold":       params.VectorThreshold,
-			"keyword_threshold":      params.KeywordThreshold,
-			"disable_vector_match":   params.DisableVectorMatch,
-			"disable_keywords_match": params.DisableKeywordsMatch,
-			"group_count":            len(groups),
-		},
-		Metadata: map[string]interface{}{
-			"primary_kb_id":       kb.ID,
-			"primary_kb_type":     string(kb.Type),
-			"embedding_model_id":  kb.EmbeddingModelID,
-			"has_query_embedding": len(params.QueryEmbedding) > 0,
-		},
-	})
-	retrieveResults, err := s.retrieveFromStores(retrieveCtx, groups, retriever.EngineAwareNormalizer{})
-	retrieveSpan.Finish(langfuse.SummarizeRetrieveOutput(retrieveResults), nil, err)
+	retrieveResults, err := s.retrieveFromStores(ctx, groups, retriever.EngineAwareNormalizer{})
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"knowledge_base_ids": searchKBIDs,

@@ -302,7 +302,7 @@ func (p *PluginSearch) searchByTargets(
 	}
 	var kbList []*types.KnowledgeBase
 	kbMap := make(map[string]*types.KnowledgeBase)
-	if kbs, err := p.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, kbIDs); err == nil {
+	if kbs, err := LoadBases(ctx, kbIDs, p.knowledgeBaseService.GetKnowledgeBasesByIDsOnly); err == nil {
 		kbList = kbs
 		for _, kb := range kbs {
 			if kb != nil {
@@ -357,6 +357,13 @@ func (p *PluginSearch) searchByTargets(
 					innerWg.Add(1)
 					go func(t *types.SearchTarget) {
 						defer innerWg.Done()
+						release, err := AcquireSearch(ctx)
+						if err != nil {
+							recordError(err)
+							return
+						}
+						defer release()
+						ctx := types.WithUsageScope(ctx, t.KnowledgeBaseID)
 						emb, err := p.queryVector(ctx, t.KnowledgeBaseID, queryText, pipeline.QueryImage)
 						if err != nil {
 							recordError(fmt.Errorf(
@@ -383,7 +390,14 @@ func (p *PluginSearch) searchByTargets(
 			disableVector := pipeline.DisableVectorMatch
 			searchableTargets := targets
 			if modelKey != "" && !disableVector {
-				emb, err := p.queryVector(ctx, targets[0].KnowledgeBaseID, queryText, pipeline.QueryImage)
+				release, err := AcquireSearch(ctx)
+				if err != nil {
+					recordError(err)
+					return
+				}
+				groupCtx := types.WithUsageScope(ctx, types.SearchTargets(targets).GetAllKnowledgeBaseIDs()...)
+				emb, err := p.queryVector(groupCtx, targets[0].KnowledgeBaseID, queryText, pipeline.QueryImage)
+				release()
 				if err != nil {
 					if len(pipeline.QueryImage) > 0 {
 						for _, target := range targets {
@@ -460,6 +474,12 @@ func (p *PluginSearch) searchByTargets(
 						DisableVectorMatch:    disableVector,
 						DisableKeywordsMatch:  pipeline.DisableKeywordsMatch,
 					}
+					release, err := AcquireSearch(ctx)
+					if err != nil {
+						recordError(err)
+						return
+					}
+					defer release()
 					res, err := p.knowledgeBaseService.HybridSearch(ctx, fullKBIDs[0], params)
 					if err != nil {
 						pipelineWarn(ctx, "Search", "combined_kb_search_error", map[string]interface{}{
@@ -484,6 +504,12 @@ func (p *PluginSearch) searchByTargets(
 				innerWg.Add(1)
 				go func(t *types.SearchTarget) {
 					defer innerWg.Done()
+					release, err := AcquireSearch(ctx)
+					if err != nil {
+						recordError(err)
+						return
+					}
+					defer release()
 					recordError(p.searchSingleTarget(
 						ctx, pipeline, t, queryText, queryEmbedding, disableVector, &mu, &results,
 					))

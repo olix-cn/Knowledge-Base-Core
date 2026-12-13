@@ -13,17 +13,18 @@ import (
 
 	"github.com/hibiken/asynq"
 	"go.uber.org/dig"
+	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/application/service"
 	"knowledge-base-core/internal/common"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/middleware/asynqdl"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
 
 type AsynqTaskParams struct {
 	dig.In
+	Usage *repository.KBUsage
 
 	// Dedicated servers provide minimum capacity for parse, post-process,
 	// enrichment, maintenance, and Wiki work. SharedServer is the elastic tier:
@@ -148,6 +149,24 @@ func newAsynqServer(concurrency int, queues map[string]int) *asynq.Server {
 // execution (types.WithBackgroundTask) so the per-model chat concurrency
 // governor applies to ingestion/enrichment LLM calls but not to interactive
 // user-facing chat.
+func withTaskUsage(ctx context.Context, task *asynq.Task, usage *repository.KBUsage) context.Context {
+	if usage == nil {
+		return ctx
+	}
+	ctx = context.WithValue(ctx, types.UsageRecorderContextKey, usage)
+	var scope struct {
+		ID   string `json:"knowledge_base_id"`
+		KBID string `json:"kb_id"`
+	}
+	if json.Unmarshal(task.Payload(), &scope) == nil {
+		if scope.ID == "" {
+			scope.ID = scope.KBID
+		}
+		ctx = types.WithUsageScope(ctx, scope.ID)
+	}
+	return ctx
+}
+
 func backgroundTaskMiddleware() asynq.MiddlewareFunc {
 	return func(next asynq.Handler) asynq.Handler {
 		return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
@@ -251,14 +270,11 @@ func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 	// leaving user-facing interactive chat ungated. Installed early so all
 	// downstream handlers (and their model calls) inherit the flag.
 	mux.Use(backgroundTaskMiddleware())
-
-	// Install Langfuse middleware BEFORE handler registration so every task
-	// type is automatically wrapped. When Langfuse is disabled the middleware
-	// is a pass-through; when enabled it resumes the upstream HTTP trace (if
-	// the payload carries one) or opens a standalone trace, then wraps the
-	// handler execution in a SPAN so all child generations (embedding / VLM /
-	// chat / rerank / ASR) nest correctly in the Langfuse UI.
-	mux.Use(langfuse.AsynqMiddleware())
+	mux.Use(func(next asynq.Handler) asynq.Handler {
+		return asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
+			return next.ProcessTask(withTaskUsage(ctx, task, params.Usage), task)
+		})
+	})
 
 	// Register extract handlers - router will dispatch to appropriate handler
 	mux.HandleFunc(types.TypeChunkExtract, params.ChunkExtractor.Handle)

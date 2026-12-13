@@ -22,7 +22,6 @@ import (
 	"knowledge-base-core/internal/filetransport"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/middleware"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	"knowledge-base-core/internal/utils"
@@ -260,7 +259,6 @@ func (h *KnowledgeHandler) enqueueKnowledgeListDelete(
 		Initiator:       types.TaskInitiatorFromContext(ctx),
 		Language:        types.LanguageFromContextOrDefault(ctx),
 	}
-	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("marshal payload: %w", err)
@@ -287,7 +285,6 @@ func (h *KnowledgeHandler) enqueueKnowledgeListReparse(
 		Initiator:       types.TaskInitiatorFromContext(ctx),
 		Language:        types.LanguageFromContextOrDefault(ctx),
 	}
-	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("marshal payload: %w", err)
@@ -312,7 +309,6 @@ func (h *KnowledgeHandler) enqueueKnowledgeListReembed(
 		KnowledgeIDs:    ids,
 		Initiator:       types.TaskInitiatorFromContext(ctx),
 	}
-	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("marshal payload: %w", err)
@@ -732,7 +728,6 @@ func (h *KnowledgeHandler) GetKnowledge(c *gin.Context) {
 
 // GetKnowledgeSpans godoc
 // @Summary      获取知识文档解析的 Span 树（含历史尝试）
-// @Description  返回该知识在解析流水线的 trace tree（root → stage → subspan）：每段状态、耗时、input/output、错误码、langfuse_trace_id。支持 ?attempt=N 查看历史尝试；不传则返回最新尝试。前端用于渲染时间线 + 多模态/embedding 子节点 + 一键跳转 Langfuse。
 // @Tags         知识管理
 // @Accept       json
 // @Produce      json
@@ -2476,23 +2471,39 @@ func (h *KnowledgeHandler) ReplaceKnowledgeSource(c *gin.Context) {
 		_ = c.Error(errors.NewBadRequestError("The original file hash is required"))
 		return
 	}
-	if knowledge.GetMetadata()["yhsj_replacement"] == marker {
-		c.JSON(http.StatusOK, gin.H{"success": true, "data": knowledge})
+	op, submit, err := beginReplacement(ctx, knowledge, file, marker, expectedHash)
+	if err != nil {
+		_ = c.Error(err)
 		return
 	}
+	reply := func(k *types.Knowledge) {
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": k, "operation_id": op.ID, "operation_status": op.Status})
+	}
+	if !submit {
+		reply(knowledge)
+		return
+	}
+	store := ctx.Value(operationStoreKey{}).(*repository.SourceOperations)
+	finish := func(status string) {
+		if err := store.Finish(ctx, op.ID, status); err != nil {
+			logger.Errorf(ctx, "Update operation %s: %v", op.ID, err)
+		}
+		op.Status = status
+	}
 	if expectedHash != knowledge.FileHash {
+		finish("failed")
 		_ = c.Error(errors.NewConflictError("The original file has changed"))
 		return
 	}
-	result, err := h.kgService.ReplaceKnowledgeFile(ctx, id, file, "", map[string]string{
-		"yhsj_replacement": marker,
-	}, expectedHash)
+	result, err := h.kgService.ReplaceKnowledgeFile(types.WithSourceOperation(ctx, op.ID), id, file, "", nil, expectedHash)
 	if err != nil {
 		var duplicate *types.DuplicateKnowledgeError
 		if result != nil && goerrors.As(err, &duplicate) {
-			c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
+			finish("published")
+			reply(result)
 			return
 		}
+		finish("failed")
 		if appErr, ok := errors.IsAppError(err); ok {
 			_ = c.Error(appErr)
 		} else {
@@ -2501,7 +2512,7 @@ func (h *KnowledgeHandler) ReplaceKnowledgeSource(c *gin.Context) {
 		}
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": result})
+	reply(result)
 }
 
 // RegenerateKnowledgeSummary refreshes a stale summary after chunk or metadata edits.
@@ -3214,7 +3225,6 @@ func (h *KnowledgeHandler) MoveKnowledge(c *gin.Context) {
 		Initiator:    types.TaskInitiatorFromContext(ctx),
 		Language:     types.LanguageFromContextOrDefault(ctx),
 	}
-	langfuse.InjectTracing(ctx, &payload)
 
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {

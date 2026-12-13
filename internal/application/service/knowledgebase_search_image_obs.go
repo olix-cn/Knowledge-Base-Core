@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"knowledge-base-core/internal/logger"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 )
 
@@ -142,11 +141,4 @@ func recordImageRecallDecision(
 	}
 	name += stage
 	logger.GetLogger(ctx).WithFields(logger.Fields(output)).Info(name)
-	_, span := langfuse.GetManager().StartSpan(ctx, langfuse.SpanOptions{
-		Name: name,
-		Metadata: map[string]interface{}{
-			"observation_kind": "diagnostic", "stage": stage, "sample_scope": "image_vectors",
-		},
-	})
-	span.Finish(output, nil, nil)
 }

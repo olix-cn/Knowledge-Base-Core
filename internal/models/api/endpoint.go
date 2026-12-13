@@ -143,7 +143,9 @@ func (e Endpoint) newPost(ctx context.Context, url string, data []byte, contentT
 // Do sends the request and returns the response. Non-2xx responses are
 // turned into an error carrying the body so callers surface vendor messages.
 func (e Endpoint) Do(req *http.Request) (*http.Response, error) {
+	start := time.Now()
 	resp, err := e.httpClient().Do(req)
+	types.ObserveStage("model_http", start, err != nil || resp.StatusCode >= 400)
 	if err != nil {
 		return nil, &TransportError{Op: "send request", Err: err}
 	}

@@ -26,7 +26,6 @@ import (
 	"github.com/elastic/go-elasticsearch/v8"
 	_ "github.com/go-sql-driver/mysql" // 给 Doris (database/sql) 注册 MySQL 协议驱动
 	"github.com/milvus-io/milvus/client/v2/milvusclient"
-	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 	"github.com/panjf2000/ants/v2"
 	"github.com/qdrant/go-client/qdrant"
 	"github.com/redis/go-redis/v9"
@@ -45,7 +44,6 @@ import (
 	elasticsearchRepoV7 "knowledge-base-core/internal/application/repository/retriever/elasticsearch/v7"
 	elasticsearchRepoV8 "knowledge-base-core/internal/application/repository/retriever/elasticsearch/v8"
 	milvusRepo "knowledge-base-core/internal/application/repository/retriever/milvus"
-	neo4jRepo "knowledge-base-core/internal/application/repository/retriever/neo4j"
 	openSearchRepo "knowledge-base-core/internal/application/repository/retriever/opensearch"
 	postgresRepo "knowledge-base-core/internal/application/repository/retriever/postgres"
 	qdrantRepo "knowledge-base-core/internal/application/repository/retriever/qdrant"
@@ -80,7 +78,6 @@ import (
 	"knowledge-base-core/internal/models/utils/ollama"
 	"knowledge-base-core/internal/router"
 	"knowledge-base-core/internal/storageallowlist"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	secutils "knowledge-base-core/internal/utils"
@@ -92,6 +89,8 @@ func BuildContainer(c *dig.Container) *dig.Container {
 	}
 	must(c.Provide(config.LoadConfig))
 	must(c.Provide(initDatabase))
+	must(c.Provide(repository.NewKBUsage))
+	must(c.Provide(repository.NewSourceOperations))
 	must(c.Provide(repository.NewTenantRepository))
 	must(c.Provide(repository.NewTenantAPIKeyRepository))
 	must(c.Provide(repository.NewStorageBackendRepository))
@@ -102,7 +101,6 @@ func BuildContainer(c *dig.Container) *dig.Container {
 	must(c.Provide(service.NewTenantAPIKeyService))
 
 	must(c.Provide(NewResourceCleaner, dig.As(new(interfaces.ResourceCleaner))))
-	must(c.Provide(initLangfuse))
 	must(c.Provide(initAntsPool))
 	must(c.Provide(initFileService))
 	must(c.Provide(initRetrieveEngineRegistry))
@@ -113,7 +111,6 @@ func BuildContainer(c *dig.Container) *dig.Container {
 	must(c.Provide(initDocReaderClient))
 	must(c.Provide(docparser.NewImageResolver))
 	must(c.Provide(initOllamaService))
-	must(c.Provide(initNeo4jClient))
 	must(c.Provide(NewDuckDB))
 
 	must(c.Provide(repository.NewAuditLogRepository))
@@ -132,9 +129,6 @@ func BuildContainer(c *dig.Container) *dig.Container {
 	must(c.Provide(repository.NewWikiPageRepository))
 	must(c.Provide(repository.NewTaskPendingOpsRepository))
 	must(c.Provide(repository.NewTaskDeadLetterRepository))
-	must(c.Provide(repository.NewGraphSearchEvidenceRepository))
-	must(c.Provide(neo4jRepo.NewNeo4jRepository))
-	must(c.Provide(neo4jRepo.NewGraphSearchRepository))
 
 	must(c.Provide(service.NewAuditLogService))
 	must(c.Provide(service.NewAuditLogRetentionRunner))
@@ -147,7 +141,6 @@ func BuildContainer(c *dig.Container) *dig.Container {
 	must(c.Provide(service.NewKnowledgeBaseService))
 	must(c.Provide(service.NewKnowledgeService))
 	must(c.Provide(service.NewKnowledgeSearchService))
-	must(c.Provide(service.NewGraphSearchService))
 	must(c.Provide(service.NewResourceCatalogWithStorage))
 	must(c.Provide(retriever.NewVectorStoreRepoOwnership))
 	must(c.Provide(service.NewVectorStoreService))
@@ -196,7 +189,6 @@ func BuildContainer(c *dig.Container) *dig.Container {
 	must(c.Provide(handler.NewAuditLogHandler))
 	must(c.Provide(handler.NewCoreKnowledgeBaseHandler))
 	must(c.Provide(handler.NewCoreKnowledgeHandler))
-	must(c.Provide(handler.NewGraphSearchHandler))
 	must(c.Provide(handler.NewKnowledgeSearchHandler))
 	must(c.Provide(handler.NewChunkHandler))
 	must(c.Provide(handler.NewFAQHandler))
@@ -212,7 +204,6 @@ func BuildContainer(c *dig.Container) *dig.Container {
 	must(c.Provide(handler.NewWikiPageHandler))
 	must(c.Provide(router.NewRouter))
 
-	must(c.Invoke(registerLangfuseCleanup))
 	must(c.Invoke(registerPoolCleanup))
 	must(c.Invoke(registerChatLocalImageResolver))
 	if redisAvailable {
@@ -221,7 +212,9 @@ func BuildContainer(c *dig.Container) *dig.Container {
 		must(c.Invoke(router.RegisterSyncHandlers))
 	}
 	must(c.Invoke(recoverPendingWikiTasks))
-	must(c.Invoke(startDataSourceScheduler))
+	if router.ModuleEnabled("DATASOURCE_SCHEDULER") {
+		must(c.Invoke(startDataSourceScheduler))
+	}
 	must(c.Invoke(startHousekeepingService))
 	must(c.Invoke(startAuditLogRetention))
 	return c
@@ -297,15 +290,6 @@ func must(err error) {
 	if err != nil {
 		panic(err)
 	}
-}
-
-// initLangfuse initializes the Langfuse ingestion client.
-// Configuration is read from LANGFUSE_* environment variables (see
-// website-docs/03-features/16-observability.md). Returns a disabled manager if credentials are absent —
-// never an error — so deployments that don't use Langfuse are unaffected.
-func initLangfuse() (*langfuse.Manager, error) {
-	cfg := langfuse.LoadConfigFromEnv()
-	return langfuse.Init(cfg)
 }
 
 // defaultModelMaxConcurrency is the per-model cap on concurrent background
@@ -1292,20 +1276,6 @@ func registerPoolCleanup(pool *ants.Pool, cleaner interfaces.ResourceCleaner) {
 	})
 }
 
-// registerLangfuseCleanup ensures buffered Langfuse events are flushed on
-// shutdown. A 5-second timeout matches other external-service cleanups and
-// balances data durability against a slow remote endpoint holding up exit.
-func registerLangfuseCleanup(mgr *langfuse.Manager, cleaner interfaces.ResourceCleaner) {
-	if mgr == nil {
-		return
-	}
-	cleaner.RegisterWithName("Langfuse", func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return mgr.Shutdown(ctx)
-	})
-}
-
 func initDocReaderClient(cfg *config.Config) (interfaces.DocumentReader, error) {
 	addr := strings.TrimSpace(os.Getenv("DOCREADER_ADDR"))
 	transport := strings.TrimSpace(os.Getenv("DOCREADER_TRANSPORT"))
@@ -1338,47 +1308,6 @@ func initDocReaderClient(cfg *config.Config) (interfaces.DocumentReader, error) 
 func initOllamaService() (*ollama.OllamaService, error) {
 	// Get Ollama service from existing factory function
 	return ollama.GetOllamaService()
-}
-
-func initNeo4jClient() (neo4j.Driver, error) {
-	ctx := context.Background()
-	if strings.ToLower(os.Getenv("NEO4J_ENABLE")) != "true" {
-		logger.Debugf(ctx, "NOT SUPPORT RETRIEVE GRAPH")
-		return nil, nil
-	}
-	uri := os.Getenv("NEO4J_URI")
-	username := os.Getenv("NEO4J_USERNAME")
-	password := os.Getenv("NEO4J_PASSWORD")
-
-	// Retry configuration
-	maxRetries := 30                 // Max retry attempts
-	retryInterval := 2 * time.Second // Wait between retries
-
-	var driver neo4j.Driver
-	var err error
-
-	for attempt := 1; attempt <= maxRetries; attempt++ {
-		driver, err = neo4j.NewDriver(uri, neo4j.BasicAuth(username, password, ""))
-		if err != nil {
-			logger.Warnf(ctx, "Failed to create Neo4j driver (attempt %d/%d): %v", attempt, maxRetries, err)
-			time.Sleep(retryInterval)
-			continue
-		}
-
-		err = driver.VerifyAuthentication(ctx, nil)
-		if err == nil {
-			if attempt > 1 {
-				logger.Infof(ctx, "Successfully connected to Neo4j after %d attempts", attempt)
-			}
-			return driver, nil
-		}
-
-		logger.Warnf(ctx, "Failed to verify Neo4j authentication (attempt %d/%d): %v", attempt, maxRetries, err)
-		driver.Close(ctx)
-		time.Sleep(retryInterval)
-	}
-
-	return nil, fmt.Errorf("failed to connect to Neo4j after %d attempts: %w", maxRetries, err)
 }
 
 func NewDuckDB() (*sql.DB, error) {
@@ -1488,10 +1417,11 @@ func startDataSourceScheduler(scheduler *datasource.Scheduler, cleaner interface
 // "processing" past a configurable threshold (see HousekeepingService for
 // rationale). Best-effort: a startup error is logged but does NOT abort the
 // container — the rest of the system stays usable.
-func startHousekeepingService(svc *service.HousekeepingService, cleaner interfaces.ResourceCleaner) {
+func startHousekeepingService(svc *service.HousekeepingService, cleaner interfaces.ResourceCleaner, knowledge interfaces.KnowledgeService, store *repository.SourceOperations) {
 	if svc == nil {
 		return
 	}
+	svc.RetireSources = func(ctx context.Context) { service.RunSourceCleanup(ctx, knowledge, store) }
 	if err := svc.Start(context.Background()); err != nil {
 		logger.Warnf(context.Background(), "[Container] housekeeping start failed: %v", err)
 	}

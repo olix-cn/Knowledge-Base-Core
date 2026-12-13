@@ -15,7 +15,6 @@ import (
 	werrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/embedding"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	secutils "knowledge-base-core/internal/utils"
@@ -127,12 +126,27 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	}
 
 	candidate := *existing
+	// The legacy marker describes the previous file, not its successor.
+	if existing.GetMetadata()["yhsj_replacement"] != "" {
+		fields, err := newMetadata.Map()
+		if err != nil {
+			return nil, err
+		}
+		delete(fields, "yhsj_replacement")
+		newMetadata, err = json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
+	}
 	candidate.FileName, candidate.FileType = safeFileName, fileType
 	eff := ResolveProcessConfig(kb, overrides)
 	if err := s.preflightReparseEngine(ctx, &candidate, eff); err != nil {
 		return nil, err
 	}
 	token := uuid.New().String()
+	if id, ok := types.SourceOperationID(ctx); ok {
+		token = id
+	}
 	reserved, err := mergeKnowledgeMetadata(existing.Metadata, map[string]string{replacementTokenKey: token})
 	if err != nil {
 		return nil, err
@@ -164,7 +178,6 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	if payload.QuestionCount <= 0 {
 		payload.QuestionCount = 3
 	}
-	langfuse.InjectTracing(ctx, &payload)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
@@ -238,7 +251,14 @@ func (s *knowledgeService) finishFailedReplacement(ctx context.Context, kb *type
 		return
 	}
 	values := map[string]interface{}{"metadata": meta}
-	if current.ParseStatus != types.ParseStatusCancelled {
+	if current.ParseStatus == types.ParseStatusCancelled {
+		// Cancellation already closed the operation. Restore visibility of the
+		// last published document only after the candidate worker has stopped.
+		if current.EnableStatus == "enabled" && current.ProcessedAt != nil {
+			values["parse_status"] = types.ParseStatusCompleted
+			values["error_message"] = ""
+		}
+	} else {
 		msg := current.ErrorMessage
 		if cause != nil {
 			msg = cause.Error()
@@ -279,14 +299,7 @@ func (s *knowledgeService) publishReplacement(ctx context.Context, kb *types.Kno
 	next.FileHash, next.FileSize = v.Hash, v.Size
 	next.Description, next.EmbeddingModelID = "", kb.EmbeddingModelID
 	next.PendingSubtasksCount = 0
-	oldModel := model
-	if k.EmbeddingModelID != "" && k.EmbeddingModelID != kb.EmbeddingModelID {
-		oldModel, err = s.modelService.GetEmbeddingModel(ctx, k.EmbeddingModelID)
-		if err != nil {
-			return err
-		}
-	}
-	if (oldModel != nil || model != nil) && engine == nil {
+	if model != nil && engine == nil {
 		return fmt.Errorf("replacement index unavailable")
 	}
 	s.beginStage(ctx, k.ID, types.StageChunking, types.JSONMap{"chunks_planned": len(added)})
@@ -358,17 +371,10 @@ func (s *knowledgeService) publishReplacement(ctx context.Context, kb *types.Kno
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	removeVersionVectors(cleanup, engine, oldModel, kb.Type, retired)
+	// Old files and index rows are owned by the transactional retirement queue.
+	s.drainDocumentCleanup(cleanup, k)
 	if len(obsoleteImages) > 0 {
 		deleteExtractedImages(cleanup, s.resolveFileService(cleanup, kb), knowledgeResourceOwners(s.resourceCatalog, k.ID), obsoleteImages)
-	}
-	if err := s.graphEngine.DelGraph(cleanup, []types.NameSpace{{KnowledgeBase: kb.ID, Knowledge: k.ID}}); err != nil {
-		logger.Warnf(cleanup, "Remove retired graph for %s: %v", k.ID, err)
-	}
-	if v.OriginalPath != p.FilePath {
-		if err := s.resolveFileServiceForPath(cleanup, kb, v.OriginalPath).DeleteFile(cleanup, v.OriginalPath); err != nil {
-			logger.Warnf(cleanup, "Remove retired source for %s: %v", k.ID, err)
-		}
 	}
 	enqueueDataTableSummaryIfNeeded(ctx, s.task, k.TenantID, k.ID, k.FileName, k.FileType, kb.SummaryModelID, kb.EmbeddingModelID)
 	return nil

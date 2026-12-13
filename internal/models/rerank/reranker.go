@@ -157,7 +157,7 @@ func NewReranker(config *RerankerConfig) (Reranker, error) {
 	if logger.LLMDebugEnabled() {
 		r = &debugReranker{inner: r}
 	}
-	return wrapRerankerLangfuse(r, nil)
+	return r, nil
 }
 
 // newReranker resolves the catalog and returns the protocol client for the

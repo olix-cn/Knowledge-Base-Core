@@ -41,9 +41,10 @@ import (
 
 // HousekeepingService runs background sweeps to recover stuck rows.
 type HousekeepingService struct {
-	db   *gorm.DB
-	cfg  *config.Config
-	cron *cron.Cron
+	RetireSources func(context.Context)
+	db            *gorm.DB
+	cfg           *config.Config
+	cron          *cron.Cron
 
 	// inspector lets the sweep distinguish a genuinely orphaned row from
 	// one whose enrichment subtasks are merely backlogged behind a busy
@@ -164,6 +165,9 @@ func (h *HousekeepingService) StopWithin(timeout time.Duration) {
 // runSweep is exported on the type for testability — tests can drive a
 // single sweep without waiting for the cron tick.
 func (h *HousekeepingService) runSweep(ctx context.Context) {
+	if h.RetireSources != nil {
+		h.RetireSources(ctx)
+	}
 	threshold := h.staleThreshold()
 	cutoff := time.Now().Add(-threshold)
 	// Finalize rows can outlive every document's finalizing state, so they

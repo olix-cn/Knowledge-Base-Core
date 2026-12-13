@@ -5,11 +5,11 @@ import (
 	stderrors "errors"
 	"fmt"
 	"sort"
+	"time"
 
 	chatpipeline "knowledge-base-core/internal/application/service/chat_pipeline"
 	apperrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -43,6 +43,7 @@ func (s *KnowledgeSearchService) SearchKnowledge(ctx context.Context,
 	opts *types.KnowledgeSearchOptions,
 ) (*types.RetrievalResult, error) {
 	logger.Info(ctx, "Start knowledge base search without LLM summary")
+	ctx, request := chatpipeline.WithSearchRequest(ctx)
 	logger.Infof(ctx, "Knowledge base search parameters, knowledge base IDs: %v, knowledge IDs: %v, tag scopes: %d, query: %s",
 		knowledgeBaseIDs, knowledgeIDs, len(tagScopes), query)
 	if opts == nil {
@@ -87,7 +88,7 @@ func (s *KnowledgeSearchService) SearchKnowledge(ctx context.Context,
 	// hybrid-search, instead of failing the search in the rerank stage.
 	var unavailable *types.RerankDiagnostics
 	if rerankModelID != "" {
-		if _, err := s.modelService.GetRerankModel(ctx, rerankModelID); err != nil {
+		if model, err := s.modelService.GetRerankModel(ctx, rerankModelID); err != nil {
 			logger.Warnf(ctx, "Rerank model %s unavailable, searching without rerank: %v", rerankModelID, err)
 			unavailable = &types.RerankDiagnostics{
 				Outcome: types.RerankOutcomeModelUnavailable,
@@ -95,6 +96,8 @@ func (s *KnowledgeSearchService) SearchKnowledge(ctx context.Context,
 				Error:   err.Error(),
 			}
 			rerankModelID = ""
+		} else {
+			request.Model, request.ModelID = model, rerankModelID
 		}
 	}
 
@@ -104,6 +107,7 @@ func (s *KnowledgeSearchService) SearchKnowledge(ctx context.Context,
 		return nil, err
 	}
 
+	ctx = types.WithUsageScope(ctx, searchTargets.GetAllKnowledgeBaseIDs()...)
 	pipeline := &types.RetrievalPipeline{
 		PipelineRequest: types.PipelineRequest{
 			Query:                query,
@@ -257,6 +261,9 @@ func (s *KnowledgeSearchService) buildSearchTargets(ctx context.Context, tenantI
 		}
 		targets = append(targets, target)
 	}
+	if r := chatpipeline.Request(ctx); r != nil {
+		r.Bases = byID
+	}
 	return targets, nil
 }
 
@@ -312,19 +319,9 @@ func (s *KnowledgeSearchService) runKnowledgeSearchPipeline(
 
 	for _, event := range searchEvents {
 		logger.Infof(ctx, "Starting to trigger search event: %v", event)
-		stageCtx, stageSpan := langfuse.GetManager().StartSpan(ctx, langfuse.SpanOptions{
-			Name: "pipeline." + string(event),
-			Metadata: map[string]interface{}{
-				"event_type": string(event),
-				"flow":       "search_knowledge",
-			},
-		})
-		err := s.eventManager.Trigger(stageCtx, event, pipeline)
-		var spanErr error
-		if err != nil && err != chatpipeline.ErrSearchNothing {
-			spanErr = err.Err
-		}
-		stageSpan.Finish(nil, nil, spanErr)
+		started := time.Now()
+		err := s.eventManager.Trigger(ctx, event, pipeline)
+		types.ObserveStage("search."+string(event), started, err != nil && err != chatpipeline.ErrSearchNothing)
 
 		if err == chatpipeline.ErrSearchNothing {
 			logger.Warnf(ctx, "Event %v triggered, search result is empty", event)

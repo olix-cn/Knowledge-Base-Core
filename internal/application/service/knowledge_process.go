@@ -33,7 +33,6 @@ import (
 	"knowledge-base-core/internal/models/reasoning"
 	"knowledge-base-core/internal/searchutil"
 	"knowledge-base-core/internal/sourceloc"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	secutils "knowledge-base-core/internal/utils"
@@ -268,7 +267,7 @@ func cleanupUnboundInlineImages(
 // and indexes are persisted (enable_status=enabled), but it deliberately does
 // NOT mark the row completed when enrichment is still expected. Whenever the
 // document still has work to fan out — pending multimodal image tasks, or text
-// chunks that feed summary/question/graph generation — parse_status stays
+// chunks that feed summary/question generation — parse_status stays
 // "processing" so KnowledgePostProcess remains the single authority that drives
 // processing → finalizing → completed. Marking the row completed here would make
 // post-process hit its "non-processing status" guard and skip the summary
@@ -535,6 +534,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 ) error {
 	// Get options
 	var options ProcessChunksOptions
+	ctx = types.WithUsageScope(ctx, knowledge.KnowledgeBaseID)
 	if len(opts) > 0 {
 		options = opts[0]
 	}
@@ -656,13 +656,6 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 			} else {
 				logger.Infof(ctx, "Successfully deleted existing index data for knowledge: %s", knowledge.ID)
 			}
-		}
-
-		// 删除知识图谱数据（如果存在）
-		namespace := types.NameSpace{KnowledgeBase: knowledge.KnowledgeBaseID, Knowledge: knowledge.ID}
-		if err := s.graphEngine.DelGraph(ctx, []types.NameSpace{namespace}); err != nil {
-			logger.Warnf(ctx, "Failed to delete existing graph data (may not exist): %v", err)
-			// 不返回错误，继续处理
 		}
 
 		logger.Infof(ctx, "Cleanup completed, starting to process new chunks")
@@ -3332,7 +3325,6 @@ func (s *knowledgeService) ReparseKnowledge(
 			Attempt:                  reparseAttempt,
 		}
 
-		langfuse.InjectTracing(ctx, &taskPayload)
 		payloadBytes, err := json.Marshal(taskPayload)
 		if err != nil {
 			logger.Errorf(ctx, "Failed to marshal reparse task payload: %v", err)
@@ -3386,7 +3378,6 @@ func (s *knowledgeService) ReparseKnowledge(
 			Attempt:                  reparseAttempt,
 		}
 
-		langfuse.InjectTracing(ctx, &taskPayload)
 		payloadBytes, err := json.Marshal(taskPayload)
 		if err != nil {
 			logger.Errorf(ctx, "Failed to marshal file URL reparse task payload: %v", err)
@@ -3437,7 +3428,6 @@ func (s *knowledgeService) ReparseKnowledge(
 			Attempt:                  reparseAttempt,
 		}
 
-		langfuse.InjectTracing(ctx, &taskPayload)
 		payloadBytes, err := json.Marshal(taskPayload)
 		if err != nil {
 			logger.Errorf(ctx, "Failed to marshal URL reparse task payload: %v", err)
@@ -3546,14 +3536,24 @@ func (s *knowledgeService) CancelKnowledgeParse(
 	// the row back to completed. Persisted partial data is left in
 	// place — the user can reuse it on the next reparse attempt.
 	now := time.Now()
-	if err := s.repo.UpdateKnowledgeColumns(ctx, existing.ID, map[string]interface{}{
+	cancelValues := map[string]interface{}{
 		"parse_status":           types.ParseStatusCancelled,
 		"error_message":          "用户已取消解析",
 		"pending_subtasks_count": 0,
 		// The summary task is dequeued (or will bail) with the rest.
 		"summary_status": summaryStatusClosedExpr(types.SummaryStatusNone),
 		"updated_at":     now,
-	}); err != nil {
+	}
+	if existing.GetMetadata()[replacementTokenKey] != "" {
+		var updated bool
+		updated, err = s.repo.UpdateSourceVersion(ctx, existing, cancelValues)
+		if err == nil && !updated {
+			return nil, werrors.NewConflictError("Source version changed before cancellation")
+		}
+	} else {
+		err = s.repo.UpdateKnowledgeColumns(ctx, existing.ID, cancelValues)
+	}
+	if err != nil {
 		logger.Errorf(ctx, "CancelKnowledgeParse: failed to mark knowledge cancelled: %v", err)
 		return nil, err
 	}
@@ -4008,7 +4008,7 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 	// spans and KnowledgePostProcess falls back to LatestAttempt — piling
 	// this run's summary/wiki subspans onto the previous attempt's trace.
 	attempt := 0
-	if root, n, err := s.tracker().OpenAttempt(ctx, knowledge.ID, payload.LangfuseTraceID); err == nil && root != nil {
+	if root, n, err := s.tracker().OpenAttempt(ctx, knowledge.ID, ""); err == nil && root != nil {
 		attempt = n
 	} else if err != nil {
 		logger.Warnf(ctx, "ProcessManualUpdate: OpenAttempt failed for %s: %v", knowledge.ID, err)
@@ -4035,6 +4035,8 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 
 // ProcessDocument handles Asynq document processing tasks
 func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) (taskErr error) {
+	started := time.Now()
+	defer func() { types.ObserveStage("document_task", started, taskErr != nil) }()
 	var payload types.DocumentProcessPayload
 	if err := json.Unmarshal(t.Payload(), &payload); err != nil {
 		logger.Errorf(ctx, "failed to unmarshal document process task payload: %v", err)
@@ -4226,7 +4228,7 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) (
 	// fall back to OpenAttempt.
 	attempt := payload.Attempt
 	if attempt <= 0 {
-		if root, n, err := s.tracker().OpenAttempt(ctx, knowledge.ID, payload.LangfuseTraceID); err == nil && root != nil {
+		if root, n, err := s.tracker().OpenAttempt(ctx, knowledge.ID, ""); err == nil && root != nil {
 			attempt = n
 		}
 	}
@@ -5020,7 +5022,6 @@ func (s *knowledgeService) enqueueImageMultimodalTasks(
 			ImageVectorEnabled:  &eff.ImageVectorEnabled,
 		}
 
-		langfuse.InjectTracing(ctx, &payload)
 		payloadBytes, err := json.Marshal(payload)
 		if err != nil {
 			logger.Warnf(ctx, "Failed to marshal image multimodal payload: %v", err)
@@ -5178,7 +5179,6 @@ func (s *knowledgeService) enqueueKnowledgePostProcessTask(
 		Language:        types.LanguageFromContextOrDefault(ctx),
 		Attempt:         attemptFromCtx(ctx),
 	}
-	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to marshal knowledge post process payload: %v", err)

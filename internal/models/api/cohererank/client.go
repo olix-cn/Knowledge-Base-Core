@@ -202,6 +202,16 @@ func (c *Client) post(ctx context.Context, body map[string]any, count int) ([]ap
 	if err != nil {
 		return nil, err
 	}
+	var stats struct {
+		Usage api.ProviderUsage `json:"usage"`
+		Meta  struct {
+			Tokens api.ProviderUsage `json:"tokens"`
+		} `json:"meta"`
+	}
+	if json.Unmarshal(raw, &stats) == nil && stats.Usage == (api.ProviderUsage{}) {
+		stats.Usage = stats.Meta.Tokens
+	}
+	stats.Usage.Record(ctx, "rerank", c.cfg.Endpoint.Model)
 	out := make([]api.RerankResult, 0, len(results))
 	seen := make([]bool, count)
 	for _, item := range results {

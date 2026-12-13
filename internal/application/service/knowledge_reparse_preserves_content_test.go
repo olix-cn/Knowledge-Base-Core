@@ -209,6 +209,7 @@ func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 
 	require.NoError(t, db.AutoMigrate(
+		&repository.SourceOperation{}, &repository.SourceCleanup{},
 		&types.Tenant{},
 		&types.KnowledgeBase{},
 		&types.Knowledge{},
@@ -529,7 +530,6 @@ func TestBatchReparseKeepsIndexedContentSearchableUntilWorkerSwapsIt(t *testing.
 
 	retry1Ctx := types.WithTaskRetryMetadata(context.Background(), 1, 2)
 	require.NoError(t, h.svc.ProcessDocument(retry1Ctx, reparseTasks[0]))
-	require.NotEmpty(t, h.graphRepo.deleted, "worker swap must drop previous graph data")
 
 	// === 3. After swap: v2 is searchable, v1 & 4d vectors & obsolete image are gone, kept image & quota are exact ===
 	var swappedDoc types.Knowledge
@@ -696,7 +696,13 @@ func TestReplaceKnowledgeFilePublishesSourceAndChunksTogether(t *testing.T) {
 	v2Hits := h.vectorSearchWithModel("embed-4d", "publicv2token")
 	require.Len(t, v2Hits, 1)
 	require.Equal(t, "public-v2.md", v2Hits[0].KnowledgeFilename)
-	require.Empty(t, h.vectorSearchWithModel("embed-4d", "secretv1token"))
+	require.Contains(t, v2Hits[0].Content, "publicv2token")
+	require.NotContains(t, v2Hits[0].Content, "secretv1token")
+	require.NotEqual(t, v1[0].ID, v2Hits[0].ID)
+	var stale int64
+	require.NoError(t, h.db.Table("lite_embeddings").Where("chunk_id = ?", v1[0].ID).Count(&stale).Error)
+	require.Zero(t, stale, "the old vector must be removed even if the new text is semantically similar")
+	require.False(t, resourceReadable(ctx, h.fileSvc, indexedDoc.FilePath))
 	require.False(t, resourceReadable(ctx, h.fileSvc, oldRefs[0]))
 }
 

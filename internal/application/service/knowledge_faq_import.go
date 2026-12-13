@@ -20,7 +20,6 @@ import (
 	werrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/embedding"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	secutils "knowledge-base-core/internal/utils"
 )
@@ -182,7 +181,6 @@ func (s *knowledgeService) UpsertFAQEntries(ctx context.Context,
 		taskPayload.Entries = payload.Entries
 	}
 
-	langfuse.InjectTracing(ctx, &taskPayload)
 	payloadBytes, err := json.Marshal(taskPayload)
 	if err != nil {
 		logger.Errorf(ctx, "Failed to marshal FAQ import task payload: %v", err)
@@ -2234,7 +2232,7 @@ func (s *knowledgeService) publishFAQReplacement(ctx context.Context, kb *types.
 		return err
 	}
 	newIDs = nil
-	removeVersionVectors(ctx, engine, model, types.KnowledgeTypeFAQ, oldIDs)
+	s.drainDocumentCleanup(ctx, k)
 	return nil
 }
 

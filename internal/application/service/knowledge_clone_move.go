@@ -20,7 +20,6 @@ import (
 	"knowledge-base-core/internal/application/service/retriever"
 	werrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -1533,18 +1532,6 @@ func (s *knowledgeService) moveKnowledgeReuseVectors(
 		}
 	}
 
-	// Source graph namespaces must not keep exposing a document after it
-	// leaves the KB. The exact namespace deletion is repeatable on retry.
-	if s.graphEngine != nil {
-		if err := s.graphEngine.DelGraph(ctx,
-			[]types.NameSpace{{
-				KnowledgeBase: sourceKB.ID,
-				Knowledge:     knowledge.ID,
-			}}); err != nil {
-			return err
-		}
-	}
-
 	// 3. Update chunks' knowledge_base_id in DB
 	if err := s.chunkRepo.MoveChunksByKnowledgeID(ctx, tenantID, knowledge.ID, targetKB.ID); err != nil {
 		return fmt.Errorf("failed to move chunks: %w", err)
@@ -1679,7 +1666,6 @@ func (s *knowledgeService) enqueueMovedKnowledge(
 			Language:                 lang,
 		}
 
-		langfuse.InjectTracing(ctx, &taskPayload)
 		payloadBytes, err := json.Marshal(taskPayload)
 		if err != nil {
 			return fmt.Errorf("failed to marshal document process payload: %w", err)

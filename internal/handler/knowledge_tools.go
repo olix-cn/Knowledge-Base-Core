@@ -20,7 +20,6 @@ type KnowledgeTools struct {
 	Chunks    interfaces.ChunkService
 	Models    interfaces.ModelService
 	Wiki      interfaces.WikiPageService
-	Graph     interfaces.RetrieveGraphRepository
 }
 
 func (h KnowledgeTools) Run(c *gin.Context) {
@@ -119,8 +118,6 @@ func (h KnowledgeTools) run(c *gin.Context, name string, allowIssue bool) {
 			return
 		}
 		tool = kt.NewWikiFlagIssueTool(h.Wiki, wikiIDs).WithKnowledgeScope(h.Documents, targets)
-	case kt.ToolQueryKnowledgeGraph:
-		tool = kt.NewQueryKnowledgeGraphTool(h.Bases, targets).WithKnowledgeScope(h.Documents).WithGraph(h.Graph, h.Chunks.GetRepository())
 	default:
 		_ = c.Error(apperrors.NewBadRequestError("Unknown knowledge tool"))
 		return

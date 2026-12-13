@@ -71,7 +71,7 @@ func newLiteTransferHarness(t *testing.T) *liteTransferHarness {
 	kbService := service.NewKnowledgeBaseService(
 		kbRepository, kgRepository, chunkRepository,
 		nil, nil, nil, nil,
-		tenantRepository, localFiles, nil, nil,
+		tenantRepository, localFiles, nil,
 		syncExec, nil, nil, nil, nil, nil, nil, nil, nil,
 	)
 	chunkSvc := service.NewChunkService(chunkRepository, kgRepository, kbRepository, nil, nil, nil, syncExec, nil)
@@ -79,7 +79,7 @@ func newLiteTransferHarness(t *testing.T) *liteTransferHarness {
 	kgService, err := service.NewKnowledgeService(
 		cfg, kgRepository, nil, kbService, tenantRepository, nil,
 		chunkSvc, chunkRepository, tagRepository, nil,
-		localFiles, nil, nil, nil, syncExec, nil, nil, nil, nil,
+		localFiles, nil, nil, nil, syncExec, nil, nil, nil,
 		nil, // redisClient == nil
 		nil, nil, nil, nil, nil, nil,
 	)

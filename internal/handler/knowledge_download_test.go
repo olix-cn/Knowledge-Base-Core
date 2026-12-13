@@ -111,8 +111,16 @@ func runBatchDownload(
 	return w
 }
 
+func isolateDownloadTemp(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, dir)
+	}
+}
+
 func TestBatchDownloadKnowledgeProducesCompleteZIP(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	isolateDownloadTemp(t)
 	svc := &downloadKnowledgeStub{
 		items: []*types.Knowledge{
 			{ID: "a", TenantID: 7, KnowledgeBaseID: "kb-1", FilePath: "stored-a"},
@@ -213,7 +221,7 @@ func TestBatchDownloadKnowledgeRejectsInvalidSelectionsBeforeReading(t *testing.
 }
 
 func TestBatchDownloadKnowledgeFailureDoesNotReturnPartialZIP(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	isolateDownloadTemp(t)
 	svc := &downloadKnowledgeStub{
 		items: []*types.Knowledge{
 			{ID: "a", TenantID: 7, KnowledgeBaseID: "kb-1", FilePath: "a"},
@@ -242,7 +250,7 @@ func (r *downloadTrackingReader) Close() error {
 }
 
 func TestBatchDownloadKnowledgeSkipsEntriesWithoutOriginalFiles(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	isolateDownloadTemp(t)
 	svc := &downloadKnowledgeStub{
 		items: []*types.Knowledge{
 			{ID: "a", TenantID: 7, KnowledgeBaseID: "kb-1", FilePath: "stored-a"},
@@ -261,7 +269,7 @@ func TestBatchDownloadKnowledgeSkipsEntriesWithoutOriginalFiles(t *testing.T) {
 }
 
 func TestBatchDownloadKnowledgeAllowsSharedEditor(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	isolateDownloadTemp(t)
 	svc := &downloadKnowledgeStub{
 		items:          []*types.Knowledge{{ID: "a", TenantID: 8, KnowledgeBaseID: "kb-1", FilePath: "stored-a"}},
 		names:          map[string]string{"a": "shared.txt"},
@@ -376,7 +384,7 @@ func TestKnowledgeDownloadZipPathKeepsSafeFolders(t *testing.T) {
 }
 
 func TestBatchDownloadKnowledgePreservesFolderPaths(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	isolateDownloadTemp(t)
 	svc := &downloadKnowledgeStub{
 		items: []*types.Knowledge{{
 			ID: "a", TenantID: 7, KnowledgeBaseID: "kb-1", FilePath: "stored-a", FolderPath: "docs/spec",

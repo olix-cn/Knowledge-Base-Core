@@ -22,7 +22,6 @@ import (
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/chat"
 	"knowledge-base-core/internal/searchutil"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -312,7 +311,6 @@ func WikiDeletedTombstoneKey(kbID, knowledgeID string) string {
 // the queue tuple (task_type, scope, scope_id) and process whatever rows
 // are queued under it.
 type WikiIngestPayload struct {
-	types.TracingContext
 	TenantID        uint64 `json:"tenant_id"`
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 	// KnowledgeID restricts an operator trigger to one existing durable key.
@@ -323,7 +321,6 @@ type WikiIngestPayload struct {
 
 // WikiRetractPayload is the asynq task payload for wiki content retraction
 type WikiRetractPayload struct {
-	types.TracingContext
 	TenantID        uint64   `json:"tenant_id"`
 	KnowledgeBaseID string   `json:"knowledge_base_id"`
 	KnowledgeID     string   `json:"knowledge_id"`
@@ -622,7 +619,6 @@ func enqueueWikiIngestTrigger(
 		KnowledgeBaseID: kbID,
 		Language:        lang,
 	}
-	langfuse.InjectTracing(ctx, &trigger)
 	triggerBytes, err := json.Marshal(trigger)
 	if err != nil {
 		logger.Warnf(ctx, "wiki ingest: failed to marshal trigger task: %v", err)
@@ -701,7 +697,6 @@ func enqueueWikiRetract(
 		KnowledgeBaseID: payload.KnowledgeBaseID,
 		Language:        payload.Language,
 	}
-	langfuse.InjectTracing(ctx, &trigger)
 	triggerBytes, _ := json.Marshal(trigger)
 	t := asynq.NewTask(types.TypeWikiIngest, triggerBytes,
 		asynq.Queue(types.QueueWiki),
@@ -888,7 +883,6 @@ func uniqueWikiFolderIDs(values []string) []string {
 // expected coalescing signal, not a failure. Lite mode reserves stable IDs
 // in-process for the lifetime of each delayed or running task.
 func (s *wikiIngestService) scheduleFinalize(ctx context.Context, payload WikiIngestPayload) {
-	langfuse.InjectTracing(ctx, &payload)
 	b, _ := json.Marshal(payload)
 	t := asynq.NewTask(types.TypeWikiFinalize, b,
 		asynq.Queue(types.QueueWiki),
@@ -911,7 +905,6 @@ func (s *wikiIngestService) scheduleFinalize(ctx context.Context, payload WikiIn
 // coalesce the only retry away. Duplicate retries are harmless because the
 // durable prune row is deleted exactly once and an empty lane is a no-op.
 func (s *wikiIngestService) scheduleFinalizeRetry(ctx context.Context, payload WikiIngestPayload) {
-	langfuse.InjectTracing(ctx, &payload)
 	b, _ := json.Marshal(payload)
 	t := asynq.NewTask(types.TypeWikiFinalize, b,
 		asynq.Queue(types.QueueWiki),
@@ -1136,7 +1129,6 @@ func (s *wikiIngestService) activeInflightSlots(ctx context.Context, kbID string
 // follow-ups on completion, so the turned-away rows are guaranteed to drain
 // once a slot frees.
 func (s *wikiIngestService) scheduleCappedRetry(ctx context.Context, payload WikiIngestPayload) {
-	langfuse.InjectTracing(ctx, &payload)
 	b, _ := json.Marshal(payload)
 	t := asynq.NewTask(types.TypeWikiIngest, b,
 		asynq.Queue(types.QueueWiki),
@@ -1178,7 +1170,6 @@ func (s *wikiIngestService) scheduleStaleClaimRecheck(ctx context.Context, paylo
 
 	logger.Infof(ctx, "wiki ingest: %d rows for KB %s held by fresh claims, arming stale-claim recheck", count, payload.KnowledgeBaseID)
 
-	langfuse.InjectTracing(ctx, &payload)
 	b, _ := json.Marshal(payload)
 	t := asynq.NewTask(types.TypeWikiIngest, b,
 		asynq.Queue(types.QueueWiki),
@@ -3293,7 +3284,7 @@ func scannedOCRForWiki(chunks []*types.Chunk) []*types.Chunk {
 		enabled = append(enabled, c)
 	}
 	var ocr []*types.Chunk
-	for _, c := range selectGraphChunks(enabled) {
+	for _, c := range selectWikiSourceChunks(enabled) {
 		if c != nil && c.ChunkType == types.ChunkTypeImageOCR {
 			ocr = append(ocr, c)
 		}
@@ -3687,4 +3678,37 @@ func sanitizeJSONString(s string) string {
 		buf.WriteRune(r)
 	}
 	return buf.String()
+}
+
+// Keep scanned page OCR unless its parent already contains prose.
+func selectWikiSourceChunks(chunks []*types.Chunk) []*types.Chunk {
+	textByID := make(map[string]*types.Chunk, len(chunks))
+	for _, c := range chunks {
+		if c != nil && c.ChunkType == types.ChunkTypeText {
+			textByID[c.ID] = c
+		}
+	}
+	var out []*types.Chunk
+	for _, c := range chunks {
+		if c == nil {
+			continue
+		}
+		switch c.ChunkType {
+		case types.ChunkTypeImageCaption:
+			continue
+		case types.ChunkTypeImageOCR:
+			if !chunkHasExtractableText(c.Content) {
+				continue
+			}
+			if parent := textByID[c.ParentChunkID]; parent != nil && chunkHasExtractableText(parent.Content) {
+				continue
+			}
+			out = append(out, c)
+		case types.ChunkTypeText:
+			if chunkHasExtractableText(c.Content) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }

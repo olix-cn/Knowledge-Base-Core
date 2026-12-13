@@ -136,7 +136,7 @@ func TestResolveProcessConfig_NilOverridesUsesKBDefaults(t *testing.T) {
 	require.Equal(t, "asr-1", eff.ASRConfig.ModelID)
 	require.True(t, eff.QuestionGenerationConfig.Enabled)
 	require.Equal(t, 3, eff.QuestionGenerationConfig.QuestionCount)
-	require.True(t, eff.GraphEnabled)
+	require.False(t, eff.GraphEnabled, "legacy graph settings cannot start new extraction jobs")
 	require.True(t, eff.ExtractConfig.Enabled)
 	require.Equal(t, []string{"tag-a"}, eff.ExtractConfig.Tags)
 }

@@ -10,7 +10,6 @@ import (
 	"knowledge-base-core/internal/models/api"
 	"knowledge-base-core/internal/models/imageprep"
 	"knowledge-base-core/internal/models/utils/ollama"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 )
 
@@ -150,14 +149,11 @@ func NewEmbedder(config Config, pooler EmbedderPooler, ollamaService *ollama.Oll
 		setter.SetSupportsDimensionOverride(config.SupportsDimensionOverride)
 	}
 	// Innermost: gate the real provider round-trips (including the per-sub-batch
-	// pool callbacks) before debug/langfuse wrap for logging/tracing. See
+	// pool callbacks) before debug wrap for logging/tracing. See
 	// concurrencyEmbedder for why this sits below the observability decorators.
 	e = wrapEmbeddingConcurrency(e, config.MaxConcurrency)
 	if logger.LLMDebugEnabled() {
 		e = &debugEmbedder{inner: e}
-	}
-	if langfuse.GetManager().Enabled() {
-		e = &langfuseEmbedder{inner: e}
 	}
 	return e, nil
 }

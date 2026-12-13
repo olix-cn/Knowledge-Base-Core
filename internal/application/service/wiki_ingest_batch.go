@@ -18,7 +18,6 @@ import (
 	apprepo "knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/chat"
-	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -101,7 +100,6 @@ func (s *wikiIngestService) scheduleFollowUp(
 	logger.Infof(ctx, "wiki ingest: %d claimable documents for KB %s, scheduling %d follow-up(s) in %s",
 		count, payload.KnowledgeBaseID, n, delay)
 
-	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, _ := json.Marshal(payload)
 	scheduled := false
 	needsRecheck := false

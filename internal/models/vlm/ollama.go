@@ -7,6 +7,7 @@ import (
 	ollamaapi "github.com/ollama/ollama/api"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/models/utils/ollama"
+	"knowledge-base-core/internal/types"
 )
 
 // OllamaVLM implements VLM via the local Ollama service.
@@ -69,7 +70,9 @@ func (v *OllamaVLM) PredictWithOptions(
 	logger.Infof(ctx, "[VLM] Calling Ollama API, model=%s, numImages=%d, totalImageSize=%d", v.modelName, len(images), totalImageSize)
 
 	var result, doneReason string
+	var usage types.TokenUsage
 	err := v.ollamaService.Chat(ctx, chatReq, func(resp ollamaapi.ChatResponse) error {
+		usage.PromptTokens, usage.CompletionTokens = resp.PromptEvalCount, resp.EvalCount
 		result = resp.Message.Content
 		doneReason = resp.DoneReason
 		return nil
@@ -77,6 +80,7 @@ func (v *OllamaVLM) PredictWithOptions(
 	if err != nil {
 		return "", fmt.Errorf("Ollama VLM request: %w", err)
 	}
+	types.RecordModelUsage(ctx, "vlm", v.modelName, &usage)
 	if doneReason == "length" {
 		// Same contract as RemoteAPIVLM: a cut-off answer is incomplete and must
 		// not be indexed as successful OCR or caption text.

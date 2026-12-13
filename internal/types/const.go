@@ -5,7 +5,9 @@ type ContextKey string
 
 const (
 	// TenantIDContextKey scopes execution (repository/model queries).
-	TenantIDContextKey ContextKey = "TenantID"
+	TenantIDContextKey      ContextKey = "TenantID"
+	UsageRecorderContextKey ContextKey = "UsageRecorder"
+	UsageScopeContextKey    ContextKey = "UsageKnowledgeBase"
 	// CallerContextKey captures the authenticated resource caller.
 	CallerContextKey ContextKey = "ResourceCaller"
 	// KBGrantsContextKey carries immutable operation grants.
@@ -53,10 +55,6 @@ const (
 	WikiShrinkAllowedContextKey ContextKey = "WikiShrinkAllowed"
 	// LanguageContextKey is the context key for user language preference (e.g. "zh-CN", "en-US")
 	LanguageContextKey ContextKey = "Language"
-	// LangfuseTraceContextKey carries the active Langfuse *Trace across the
-	// request lifecycle. Defined here (not inside the langfuse package) so
-	// that logger.CloneContext can preserve it without importing langfuse.
-	LangfuseTraceContextKey ContextKey = "LangfuseTrace"
 	// SystemAdminContextKey is the context key indicating whether the user is a system administrator
 	SystemAdminContextKey ContextKey = "SystemAdmin"
 	// BackgroundTaskContextKey marks a context whose model calls originate from
