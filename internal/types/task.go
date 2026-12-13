@@ -283,20 +283,21 @@ type ExtractChunkPayload struct {
 // DocumentProcessPayload represents the document process task payload
 type DocumentProcessPayload struct {
 	TracingContext
-	RequestId                string   `json:"request_id"`
-	TenantID                 uint64   `json:"tenant_id"`
-	KnowledgeID              string   `json:"knowledge_id"`
-	KnowledgeBaseID          string   `json:"knowledge_base_id"`
-	FilePath                 string   `json:"file_path,omitempty"` // 文件路径（文件导入时使用）
-	FileName                 string   `json:"file_name,omitempty"` // 文件名（文件导入时使用）
-	FileType                 string   `json:"file_type,omitempty"` // 文件类型（文件导入时使用）
-	URL                      string   `json:"url,omitempty"`       // URL（URL导入时使用）
-	FileURL                  string   `json:"file_url,omitempty"`  // 文件资源链接（file_url导入时使用）
-	Passages                 []string `json:"passages,omitempty"`  // 文本段落（文本导入时使用）
-	EnableMultimodel         bool     `json:"enable_multimodel"`
-	EnableQuestionGeneration bool     `json:"enable_question_generation"` // 是否启用问题生成
-	QuestionCount            int      `json:"question_count,omitempty"`   // 每个chunk生成的问题数量
-	Language                 string   `json:"language,omitempty"`         // Request locale for {{language}} in prompt templates
+	Replacement              *DocumentReplacement `json:"replacement,omitempty"`
+	RequestId                string               `json:"request_id"`
+	TenantID                 uint64               `json:"tenant_id"`
+	KnowledgeID              string               `json:"knowledge_id"`
+	KnowledgeBaseID          string               `json:"knowledge_base_id"`
+	FilePath                 string               `json:"file_path,omitempty"` // 文件路径（文件导入时使用）
+	FileName                 string               `json:"file_name,omitempty"` // 文件名（文件导入时使用）
+	FileType                 string               `json:"file_type,omitempty"` // 文件类型（文件导入时使用）
+	URL                      string               `json:"url,omitempty"`       // URL（URL导入时使用）
+	FileURL                  string               `json:"file_url,omitempty"`  // 文件资源链接（file_url导入时使用）
+	Passages                 []string             `json:"passages,omitempty"`  // 文本段落（文本导入时使用）
+	EnableMultimodel         bool                 `json:"enable_multimodel"`
+	EnableQuestionGeneration bool                 `json:"enable_question_generation"` // 是否启用问题生成
+	QuestionCount            int                  `json:"question_count,omitempty"`   // 每个chunk生成的问题数量
+	Language                 string               `json:"language,omitempty"`         // Request locale for {{language}} in prompt templates
 	// Attempt is the per-knowledge attempt number this task belongs to.
 	// Set on enqueue (initial parse → attempt 1; reparse → max+1) so
 	// every span recorded by this task lands on the right attempt
@@ -304,6 +305,15 @@ type DocumentProcessPayload struct {
 	// retried spans overwrite the previous attempt's row rather than
 	// fan out into a new attempt for every retry.
 	Attempt int `json:"attempt,omitempty"`
+}
+
+// DocumentReplacement travels with the task; the live row keeps the old
+// source until the worker publishes its new chunks.
+type DocumentReplacement struct {
+	Token, OriginalPath, OriginalHash string
+	Hash, Title, Folder               string
+	Size                              int64
+	Metadata                          JSON
 }
 
 // FAQImportPayload represents the FAQ import task payload (including dry run mode)

@@ -3,43 +3,30 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/hibiken/asynq"
+	"knowledge-base-core/internal/application/service/retriever"
 	werrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
+	"knowledge-base-core/internal/models/embedding"
+	"knowledge-base-core/internal/tracing/langfuse"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 	secutils "knowledge-base-core/internal/utils"
 )
 
-// ReplaceKnowledgeFile swaps the source file of an existing file knowledge in
-// place. The knowledge ID, and everything keyed on it (tags, references, data
-// source metadata), is preserved while the stored file, hash, size, name and
-// metadata are replaced and the document is re-parsed via ReparseKnowledge.
-//
-// Object storage is not transactional, so the steps are ordered to keep the
-// row pointing at a file that exists:
-//  1. save the new file under a fresh storage path;
-//  2. dequeue any in-flight parse of the previous source;
-//  3. point the row at the new file and mark it pending in one UPDATE;
-//  4. ReparseKnowledge cleans the old chunks/index/graph and enqueues parsing;
-//  5. only after that succeeds, delete the old file.
-//
-// If step 3 fails the new file is discarded, unless a re-read shows the write
-// committed despite the error — in that case reparse continues so the row is
-// not left completed against a new file. If step 4 fails the previous source
-// columns are restored (marked failed, since cleanup may already have removed
-// the old index) and the new file is discarded. A file is never deleted while
-// the row may still reference it.
-//
-// Identical content under the same name and folder is not re-parsed: changed
-// metadata is persisted and a DuplicateKnowledgeError carrying this knowledge
-// is returned. Unlike CreateKnowledgeFromFile, this does not treat another
-// knowledge's hash as a duplicate — path identity is what connectors need.
+const replacementTokenKey = "_pending_source_version"
+
+// ReplaceKnowledgeFile reserves a version without changing the visible source.
 func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	knowledgeID string, file *multipart.FileHeader, customFileName string, metadata map[string]string,
+	expectedHash ...string,
 ) (*types.Knowledge, error) {
 	if file == nil {
 		return nil, werrors.NewBadRequestError("file is required")
@@ -56,6 +43,12 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	}
 	if existing.ParseStatus == types.ParseStatusDeleting {
 		return nil, werrors.NewBadRequestError("knowledge is being deleted")
+	}
+	if len(expectedHash) > 0 && existing.FileHash != expectedHash[0] {
+		return nil, werrors.NewConflictError("The original file has changed")
+	}
+	if isInFlightParseStatus(existing.ParseStatus) {
+		return nil, werrors.NewConflictError("A parse is already in progress")
 	}
 	if err := s.checkStorageEngineConfigured(ctx, kb); err != nil {
 		return nil, err
@@ -88,8 +81,7 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	}
 	fileType := getFileType(safeFileName)
 
-	// ReparseKnowledge reuses the stored overrides as-is, so check them against
-	// the new file type here.
+	// Validate stored overrides against the candidate file type.
 	overrides, err := existing.ProcessOverrides()
 	if err != nil {
 		return nil, err
@@ -107,7 +99,11 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	newMetadata, err := mergeKnowledgeMetadata(existing.Metadata, metadata)
+	baseMetadata, err := withoutReplacementToken(existing.Metadata)
+	if err != nil {
+		return nil, err
+	}
+	newMetadata, err := mergeKnowledgeMetadata(baseMetadata, metadata)
 	if err != nil {
 		return nil, err
 	}
@@ -116,8 +112,12 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 		current := existing.GetMetadata()
 		for k, v := range metadata {
 			if current[k] != v {
-				if err := s.repo.UpdateKnowledgeColumn(ctx, existing.ID, "metadata", newMetadata); err != nil {
+				updated, err := s.repo.UpdateSourceVersion(ctx, existing, map[string]interface{}{"metadata": newMetadata})
+				if err != nil {
 					return nil, err
+				}
+				if !updated {
+					return nil, werrors.NewConflictError("The original file has changed")
 				}
 				existing.Metadata = newMetadata
 				break
@@ -126,6 +126,17 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 		return existing, types.NewDuplicateFileError(existing)
 	}
 
+	candidate := *existing
+	candidate.FileName, candidate.FileType = safeFileName, fileType
+	eff := ResolveProcessConfig(kb, overrides)
+	if err := s.preflightReparseEngine(ctx, &candidate, eff); err != nil {
+		return nil, err
+	}
+	token := uuid.New().String()
+	reserved, err := mergeKnowledgeMetadata(existing.Metadata, map[string]string{replacementTokenKey: token})
+	if err != nil {
+		return nil, err
+	}
 	fileSvc := s.resolveFileService(ctx, kb)
 	newPath, err := fileSvc.SaveFile(ctx, file, existing.TenantID, existing.ID)
 	if err != nil {
@@ -140,77 +151,240 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	if title == existing.FileName {
 		title = safeFileName
 	}
-	previousMetadata := existing.Metadata
-	if len(previousMetadata) == 0 {
-		previousMetadata = types.JSON("{}") // metadata is NOT NULL; an empty JSON writes NULL
+	replacement := &types.DocumentReplacement{
+		Token: token, OriginalPath: existing.FilePath, OriginalHash: existing.FileHash,
+		Hash: hash, Size: file.Size, Title: title, Folder: folderPath, Metadata: newMetadata,
 	}
-
-	// Drop queued parse tasks of the previous source before the row
-	// points at the new file. The new TypeDocumentProcess task is
-	// enqueued later by ReparseKnowledge.
-	s.dequeueKnowledgeTasks(cleanupCtx, existing.ID)
-
-	sourceColumns := map[string]interface{}{
-		"title":         title,
-		"file_name":     safeFileName,
-		"folder_path":   folderPath,
-		"file_type":     fileType,
-		"file_size":     file.Size,
-		"file_hash":     hash,
-		"file_path":     newPath,
-		"metadata":      newMetadata,
-		"parse_status":  types.ParseStatusPending,
-		"enable_status": "disabled",
-		"error_message": "",
-		"updated_at":    time.Now(),
+	payload := types.DocumentProcessPayload{
+		TenantID: existing.TenantID, KnowledgeID: existing.ID, KnowledgeBaseID: existing.KnowledgeBaseID,
+		FilePath: newPath, FileName: safeFileName, FileType: fileType, Replacement: replacement,
+		EnableMultimodel: eff.EnableMultimodel, EnableQuestionGeneration: eff.QuestionGenerationConfig.Enabled,
+		QuestionCount: eff.QuestionGenerationConfig.QuestionCount, Language: types.LanguageFromContextOrDefault(ctx),
 	}
-	if err := s.repo.UpdateKnowledgeColumns(ctx, existing.ID, sourceColumns); err != nil {
-		current, readErr := s.repo.GetKnowledgeByID(cleanupCtx, existing.TenantID, existing.ID)
-		if readErr != nil || current == nil || current.FilePath != newPath {
-			logger.Errorf(ctx, "Failed to point knowledge %s at its replacement file: %v", existing.ID, err)
-			s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
-			return nil, err
-		}
-		logger.Warnf(ctx, "Source update for knowledge %s reported an error after committing; continuing reparse: %v",
-			existing.ID, err)
+	if payload.QuestionCount <= 0 {
+		payload.QuestionCount = 3
 	}
-
-	reparsed, err := s.reparseKnowledge(ctx, existing.ID, nil, true)
+	langfuse.InjectTracing(ctx, &payload)
+	body, err := json.Marshal(payload)
 	if err != nil {
-		logger.Errorf(ctx, "Reparse after replacing the file of knowledge %s failed, restoring source: %v",
-			existing.ID, err)
-		if rerr := s.repo.UpdateKnowledgeColumns(cleanupCtx, existing.ID, map[string]interface{}{
-			"title":         existing.Title,
-			"file_name":     existing.FileName,
-			"folder_path":   existing.FolderPath,
-			"file_type":     existing.FileType,
-			"file_size":     existing.FileSize,
-			"file_hash":     existing.FileHash,
-			"file_path":     existing.FilePath,
-			"metadata":      previousMetadata,
-			"parse_status":  types.ParseStatusFailed,
-			"error_message": "File replacement failed; reparse to rebuild the index",
-			"updated_at":    time.Now(),
-		}); rerr != nil {
-			logger.Errorf(ctx, "Failed to restore the source of knowledge %s: %v", existing.ID, rerr)
-		}
 		s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
 		return nil, err
 	}
-
-	if existing.FilePath != newPath {
-		oldFileSvc := s.resolveFileServiceForPath(cleanupCtx, kb, existing.FilePath)
-		if err := oldFileSvc.DeleteFile(cleanupCtx, existing.FilePath); err != nil {
-			logger.Warnf(ctx, "Failed to delete replaced file %s of knowledge %s: %v",
-				existing.FilePath, existing.ID, err)
+	updated, err := s.repo.UpdateSourceVersion(ctx, existing, map[string]interface{}{
+		"metadata": reserved, "parse_status": types.ParseStatusPending, "error_message": "", "updated_at": time.Now(),
+	})
+	if err != nil || !updated {
+		current, readErr := s.repo.GetKnowledgeByID(cleanupCtx, existing.TenantID, existing.ID)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if current == nil || current.GetMetadata()[replacementTokenKey] != token {
+			s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
+			if err == nil {
+				err = werrors.NewConflictError("The original file has changed")
+			}
+			return nil, err
 		}
 	}
+	task := asynq.NewTask(types.TypeDocumentProcess, body, documentProcessTaskOptions(s.config, asynq.MaxRetry(3))...)
+	if _, err := s.task.Enqueue(task); err != nil {
+		current, readErr := s.repo.GetKnowledgeByID(cleanupCtx, existing.TenantID, existing.ID)
+		if readErr == nil && current != nil && current.ParseStatus == types.ParseStatusPending &&
+			current.GetMetadata()[replacementTokenKey] == token {
+			if restored, restoreErr := s.repo.UpdateSourceVersion(cleanupCtx, current, map[string]interface{}{
+				"metadata": baseMetadata, "parse_status": existing.ParseStatus, "error_message": existing.ErrorMessage,
+			}); restoreErr == nil && restored {
+				s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
+			}
+		}
+		return nil, err
+	}
+	existing.ParseStatus, existing.ErrorMessage = types.ParseStatusPending, ""
 	recordKBActivity(ctx, s.audit, existing.TenantID, existing.KnowledgeBaseID, types.AuditActionKnowledgeUpdated,
 		"knowledge", existing.ID, types.AuditOutcomeAccepted, map[string]any{
 			"title": title, "source_type": "file", "file_type": fileType,
 			"processing_status": "pending", "trigger": kbActivityTrigger(ctx),
 		})
-	return reparsed, nil
+	return existing, nil
+}
+
+func withoutReplacementToken(raw types.JSON) (types.JSON, error) {
+	if len(raw) == 0 {
+		return types.JSON("{}"), nil
+	}
+	values, err := raw.Map()
+	if err != nil {
+		return nil, err
+	}
+	delete(values, replacementTokenKey)
+	return json.Marshal(values)
+}
+
+func ownsReplacement(k *types.Knowledge, v *types.DocumentReplacement) bool {
+	return k != nil && v != nil && v.Token != "" && k.FilePath == v.OriginalPath &&
+		k.FileHash == v.OriginalHash && k.GetMetadata()[replacementTokenKey] == v.Token
+}
+
+func (s *knowledgeService) finishFailedReplacement(ctx context.Context, kb *types.KnowledgeBase, p *types.DocumentProcessPayload, cause error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	current, err := s.repo.GetKnowledgeByID(ctx, p.TenantID, p.KnowledgeID)
+	if err != nil || !ownsReplacement(current, p.Replacement) || current.ParseStatus == types.ParseStatusDeleting {
+		return
+	}
+	meta, err := withoutReplacementToken(current.Metadata)
+	if err != nil {
+		logger.Errorf(ctx, "Cannot clear replacement token: %v", err)
+		return
+	}
+	values := map[string]interface{}{"metadata": meta}
+	if current.ParseStatus != types.ParseStatusCancelled {
+		msg := current.ErrorMessage
+		if cause != nil {
+			msg = cause.Error()
+		}
+		if msg == "" {
+			msg = "Replacement failed; previous source retained"
+		}
+		values["parse_status"], values["error_message"] = types.ParseStatusFailed, msg
+	}
+	if ok, err := s.repo.UpdateSourceVersion(ctx, current, values); err != nil || !ok {
+		logger.Warnf(ctx, "Failed to release replacement of %s: %v", current.ID, err)
+		return
+	}
+	s.discardReplacementFile(ctx, s.resolveFileServiceForPath(ctx, kb, p.FilePath), p.TenantID, p.KnowledgeID, p.FilePath)
+}
+
+// Index rows use fresh IDs. Until the SQL commit they have no readable
+// chunks; cleanup must never delete by knowledge ID across both generations.
+func (s *knowledgeService) publishReplacement(ctx context.Context, kb *types.KnowledgeBase, k *types.Knowledge,
+	p *types.DocumentProcessPayload, added, text []*types.Chunk, model embedding.Embedder,
+	engine *retriever.CompositeRetrieveEngine, obsoleteImages []string, multimedia bool,
+) error {
+	v := p.Replacement
+	if len(text) == 0 && !multimedia {
+		return fmt.Errorf("replacement contains no readable content")
+	}
+	oldChunks, err := s.chunkRepo.ListAllChunksByKnowledgeID(ctx, k.TenantID, k.ID)
+	if err != nil {
+		return err
+	}
+	retired := make([]string, 0, len(oldChunks))
+	for _, c := range oldChunks {
+		retired = append(retired, c.ID)
+	}
+	next := *k
+	next.Title, next.FolderPath, next.Metadata = v.Title, v.Folder, v.Metadata
+	next.FileName, next.FilePath, next.FileType = p.FileName, p.FilePath, p.FileType
+	next.FileHash, next.FileSize = v.Hash, v.Size
+	next.Description, next.EmbeddingModelID = "", kb.EmbeddingModelID
+	next.PendingSubtasksCount = 0
+	oldModel := model
+	if k.EmbeddingModelID != "" && k.EmbeddingModelID != kb.EmbeddingModelID {
+		oldModel, err = s.modelService.GetEmbeddingModel(ctx, k.EmbeddingModelID)
+		if err != nil {
+			return err
+		}
+	}
+	if (oldModel != nil || model != nil) && engine == nil {
+		return fmt.Errorf("replacement index unavailable")
+	}
+	s.beginStage(ctx, k.ID, types.StageChunking, types.JSONMap{"chunks_planned": len(added)})
+	s.endStage(ctx, k.ID, types.StageChunking, types.JSONMap{"chunks_written": len(added)})
+	var size int64
+	var staged []string
+	defer func() {
+		if len(staged) > 0 {
+			removeVersionVectors(ctx, engine, model, kb.Type, staged)
+		}
+	}()
+	if model != nil {
+		s.beginStage(ctx, k.ID, types.StageEmbedding, types.JSONMap{"chunks_to_embed": len(text)})
+		for batch := range slices.Chunk(text, 200) {
+			infos := make([]*types.IndexInfo, 0, len(batch))
+			for _, c := range batch {
+				staged = append(staged, c.ID)
+				infos = append(infos, &types.IndexInfo{
+					Content:  buildKnowledgeIndexContent(&next, c.EmbeddingContent()),
+					SourceID: c.ID, SourceType: types.ChunkSourceType, ChunkID: c.ID,
+					KnowledgeID: k.ID, KnowledgeBaseID: kb.ID, IsEnabled: true,
+				})
+			}
+			size += engine.EstimateStorageSize(ctx, model, infos)
+			if err := engine.BatchIndex(ctx, model, infos); err != nil {
+				return fmt.Errorf("index replacement: %w", err)
+			}
+		}
+	}
+	current, err := s.repo.GetKnowledgeByID(ctx, k.TenantID, k.ID)
+	if err != nil {
+		return err
+	}
+	if s.currentAttemptSuperseded(ctx, k.ID) {
+		// A newer delivery owns the candidate and its cleanup.
+		p.Replacement = nil
+		return fmt.Errorf("replacement superseded: %w", asynq.SkipRetry)
+	}
+	if !ownsReplacement(current, v) || current.ParseStatus != types.ParseStatusProcessing {
+		return fmt.Errorf("replacement superseded: %w", asynq.SkipRetry)
+	}
+	finalizeIndexedKnowledgeState(&next, size, len(text), multimedia, time.Now())
+	values := map[string]interface{}{
+		"title": next.Title, "file_name": next.FileName, "file_path": next.FilePath, "file_type": next.FileType,
+		"file_hash": next.FileHash, "file_size": next.FileSize, "metadata": next.Metadata, "folder_path": next.FolderPath,
+		"description": "", "processed_at": next.ProcessedAt, "parse_status": next.ParseStatus,
+		"summary_status": next.SummaryStatus, "enable_status": next.EnableStatus, "embedding_model_id": next.EmbeddingModelID,
+		"pending_subtasks_count": 0, "error_message": "", "updated_at": next.UpdatedAt,
+	}
+	if err := s.repo.PublishChunks(ctx, current, values, added, retired, size); err != nil {
+		// A dropped connection at commit leaves the outcome unknown.
+		row, readErr := s.repo.GetKnowledgeByID(context.WithoutCancel(ctx), k.TenantID, k.ID)
+		if readErr != nil || row == nil {
+			staged = nil
+			return err
+		}
+		if row.FilePath != p.FilePath {
+			return err
+		}
+	}
+	staged = nil
+	*k = next
+	p.Replacement = nil
+	s.prepareWikiForReparse(ctx, k)
+	if model != nil {
+		s.endStage(ctx, k.ID, types.StageEmbedding, types.JSONMap{"vectors_written": len(text), "storage_bytes": size})
+	} else {
+		s.skipStage(ctx, k.ID, types.StageEmbedding, "skipped")
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	removeVersionVectors(cleanup, engine, oldModel, kb.Type, retired)
+	if len(obsoleteImages) > 0 {
+		deleteExtractedImages(cleanup, s.resolveFileService(cleanup, kb), knowledgeResourceOwners(s.resourceCatalog, k.ID), obsoleteImages)
+	}
+	if err := s.graphEngine.DelGraph(cleanup, []types.NameSpace{{KnowledgeBase: kb.ID, Knowledge: k.ID}}); err != nil {
+		logger.Warnf(cleanup, "Remove retired graph for %s: %v", k.ID, err)
+	}
+	if v.OriginalPath != p.FilePath {
+		if err := s.resolveFileServiceForPath(cleanup, kb, v.OriginalPath).DeleteFile(cleanup, v.OriginalPath); err != nil {
+			logger.Warnf(cleanup, "Remove retired source for %s: %v", k.ID, err)
+		}
+	}
+	enqueueDataTableSummaryIfNeeded(ctx, s.task, k.TenantID, k.ID, k.FileName, k.FileType, kb.SummaryModelID, kb.EmbeddingModelID)
+	return nil
+}
+
+func removeVersionVectors(ctx context.Context, engine *retriever.CompositeRetrieveEngine, model embedding.Embedder, kind string, ids []string) {
+	if model == nil || len(ids) == 0 {
+		return
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	for batch := range slices.Chunk(ids, 1000) {
+		if err := engine.DeleteByChunkIDList(cleanup, batch, model.GetDimensions(), kind); err != nil {
+			logger.Warnf(cleanup, "Remove %d version vectors: %v", len(batch), err)
+		}
+	}
 }
 
 func knowledgeCustomNameRelocates(customFileName string) bool {

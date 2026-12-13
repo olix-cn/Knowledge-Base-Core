@@ -1264,6 +1264,10 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*Re
 		fetchTags = t.knowledgeService.GetKnowledgeTags
 	}
 
+	type wikiPageBatch struct {
+		pages []*types.WikiPage
+		err   error
+	}
 	for _, query := range queriesToRun {
 		var allHits []searchHit
 		filteredCount := 0
@@ -1271,62 +1275,80 @@ func (t *wikiSearchTool) Execute(ctx context.Context, args json.RawMessage) (*Re
 		if perr != nil {
 			return &Result{Success: false, Error: perr.Error()}, nil
 		}
-		for _, sc := range effectiveScopes {
-			kbID := sc.KnowledgeBaseID
-			if kbID == "" {
-				continue
-			}
-			// A document- or tag-scoped search filters pages after the store
-			// returns them, so asking for exactly limit pages let
-			// out-of-scope pages fill the page and hide in-scope ones ranked
-			// just below. Over-fetch, then keep the first limit in scope.
-			fetchLimit := params.Limit
-			if _, hasKnowledgeFilter := scopeKnowledgeFilter(sc); hasKnowledgeFilter || len(sc.TagIDs) > 0 {
-				fetchLimit = max(params.Limit, min(params.Limit*wikiScopedSearchOverfetch, wikiScopedSearchMaxFetch))
-			}
-			kept := 0
-			var pages []*types.WikiPage
-			var err error
-			if literal {
-				pages, err = t.wikiService.SearchPagesLiteral(ctx, kbID, query, fetchLimit)
-			} else {
-				pages, err = t.wikiService.SearchPages(ctx, kbID, pattern, fetchLimit)
-			}
-			if err != nil {
-				searchErrors = append(searchErrors, fmt.Sprintf("Wiki search %q failed in KB %s: %v", query, kbID, err))
-				continue
-			}
-			successfulSearchCalls++
-			for _, p := range pages {
-				if p == nil || kept >= params.Limit {
+		// Fetch in bounded batches and merge in scope order on this goroutine.
+		const parallelism = 4
+		for start := 0; start < len(effectiveScopes); start += parallelism {
+			window := effectiveScopes[start:min(start+parallelism, len(effectiveScopes))]
+			fetched := make([]wikiPageBatch, len(window))
+			var wg sync.WaitGroup
+			for i, sc := range window {
+				kbID := sc.KnowledgeBaseID
+				if kbID == "" {
 					continue
 				}
-				passesScope, scopeErr := pagePassesWikiScope(ctx, p, sc, fetchTags)
-				if scopeErr != nil {
-					searchErrors = append(searchErrors, fmt.Sprintf(
-						"Failed to validate Wiki search result %q in KB %s: %v", p.Slug, kbID, scopeErr,
-					))
+				// A document- or tag-scoped search filters pages after the store
+				// returns them, so asking for exactly limit pages let
+				// out-of-scope pages fill the page and hide in-scope ones ranked
+				// just below. Over-fetch, then keep the first limit in scope.
+				fetchLimit := params.Limit
+				if _, hasKnowledgeFilter := scopeKnowledgeFilter(sc); hasKnowledgeFilter || len(sc.TagIDs) > 0 {
+					fetchLimit = max(params.Limit, min(params.Limit*wikiScopedSearchOverfetch, wikiScopedSearchMaxFetch))
+				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer RecoverGoroutine(ctx, "wiki search", func() { fetched[i].err = fmt.Errorf("wiki search interrupted") })
+					if literal {
+						fetched[i].pages, fetched[i].err = t.wikiService.SearchPagesLiteral(ctx, kbID, query, fetchLimit)
+					} else {
+						fetched[i].pages, fetched[i].err = t.wikiService.SearchPages(ctx, kbID, pattern, fetchLimit)
+					}
+				}()
+			}
+			wg.Wait()
+			for i, sc := range window {
+				kbID := sc.KnowledgeBaseID
+				if kbID == "" {
 					continue
 				}
-				if !passesScope {
-					filteredCount++
+				kept := 0
+				pages, err := fetched[i].pages, fetched[i].err
+				if err != nil {
+					searchErrors = append(searchErrors, fmt.Sprintf("Wiki search %q failed in KB %s: %v", query, kbID, err))
 					continue
 				}
-				if p.KnowledgeBaseID != "" && p.KnowledgeBaseID != kbID {
-					searchErrors = append(searchErrors, fmt.Sprintf(
-						"Wiki search result %q returned KB %s while resolving allowed KB %s",
-						p.Slug, p.KnowledgeBaseID, kbID,
-					))
-					continue
+				successfulSearchCalls++
+				for _, p := range pages {
+					if p == nil || kept >= params.Limit {
+						continue
+					}
+					passesScope, scopeErr := pagePassesWikiScope(ctx, p, sc, fetchTags)
+					if scopeErr != nil {
+						searchErrors = append(searchErrors, fmt.Sprintf(
+							"Failed to validate Wiki search result %q in KB %s: %v", p.Slug, kbID, scopeErr,
+						))
+						continue
+					}
+					if !passesScope {
+						filteredCount++
+						continue
+					}
+					if p.KnowledgeBaseID != "" && p.KnowledgeBaseID != kbID {
+						searchErrors = append(searchErrors, fmt.Sprintf(
+							"Wiki search result %q returned KB %s while resolving allowed KB %s",
+							p.Slug, p.KnowledgeBaseID, kbID,
+						))
+						continue
+					}
+					actualKBID := kbID
+					kept++
+					allHits = append(allHits, searchHit{page: p, kbID: actualKBID})
+					t.routes.rememberPage(p, actualKBID)
+					foundKBs[p.Slug] = append(foundKBs[p.Slug], actualKBID)
+					// Register neighbour slugs so links surfaced from this
+					// page's body can be routed to the same KB by the frontend.
+					registerLinkedSlugs(foundKBs, p, actualKBID)
 				}
-				actualKBID := kbID
-				kept++
-				allHits = append(allHits, searchHit{page: p, kbID: actualKBID})
-				t.routes.rememberPage(p, actualKBID)
-				foundKBs[p.Slug] = append(foundKBs[p.Slug], actualKBID)
-				// Register neighbour slugs so links surfaced from this
-				// page's body can be routed to the same KB by the frontend.
-				registerLinkedSlugs(foundKBs, p, actualKBID)
 			}
 		}
 		if outputBuilder.Len() > 0 {

@@ -144,6 +144,7 @@ type KnowledgeService interface {
 		file *multipart.FileHeader,
 		customFileName string,
 		metadata map[string]string,
+		expectedHash ...string,
 	) (*types.Knowledge, error)
 	// CancelKnowledgeParse marks an in-progress parse as cancelled by the
 	// user. The knowledge row and any partially written chunks/index are
@@ -320,6 +321,9 @@ type KnowledgeRepository interface {
 	// statement so callers that flip several related fields (e.g. parse_status +
 	// error_message) cannot leave the row in a half-updated state.
 	UpdateKnowledgeColumns(ctx context.Context, id string, values map[string]interface{}) error
+	UpdateSourceVersion(ctx context.Context, current *types.Knowledge, values map[string]interface{}) (bool, error)
+	PublishChunks(ctx context.Context, current *types.Knowledge, values map[string]interface{}, added []*types.Chunk, retired []string, size int64) error
+	ReleaseIndexedStorage(ctx context.Context, current *types.Knowledge) (bool, error)
 	// UpdateActiveDeletingKnowledgeColumns updates an active, non-deleted knowledge row
 	// only when it is still in the transient deleting state.
 	UpdateActiveDeletingKnowledgeColumns(

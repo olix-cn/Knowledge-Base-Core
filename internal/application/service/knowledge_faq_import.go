@@ -1429,21 +1429,6 @@ func (s *knowledgeService) executeFAQImport(ctx context.Context, taskID string, 
 			return fmt.Errorf("failed to calculate replace operations: %w", err)
 		}
 
-		// 删除需要删除的chunks（包括需要更新的旧chunks）
-		if len(chunksToDelete) > 0 {
-			chunkIDsToDelete := make([]string, 0, len(chunksToDelete))
-			for _, chunk := range chunksToDelete {
-				chunkIDsToDelete = append(chunkIDsToDelete, chunk.ID)
-			}
-			if err := s.chunkRepo.DeleteChunks(ctx, tenantID, chunkIDsToDelete); err != nil {
-				return fmt.Errorf("failed to delete chunks: %w", err)
-			}
-			// 删除索引
-			if err := s.deleteFAQChunkVectors(ctx, kb, faqKnowledge, chunksToDelete); err != nil {
-				return fmt.Errorf("failed to delete chunk vectors: %w", err)
-			}
-			logger.Infof(ctx, "FAQ import task %s: deleted %d chunks (including updates)", taskID, len(chunksToDelete))
-		}
 	} else {
 		// Append 模式（智能合并）：标准问已存在的条目走 merge ops，其余作为新建。
 		var mergeOps []faqMergeOperation
@@ -1475,7 +1460,7 @@ func (s *knowledgeService) executeFAQImport(ctx context.Context, taskID string, 
 	)
 
 	// 如果没有需要处理的条目，直接返回
-	if len(entriesToProcess) == 0 {
+	if len(entriesToProcess) == 0 && len(chunksToDelete) == 0 {
 		logger.Infof(ctx, "FAQ import task %s: no new entries to create", taskID)
 		return nil
 	}
@@ -1494,6 +1479,7 @@ func (s *knowledgeService) executeFAQImport(ctx context.Context, taskID string, 
 		faqImportBatchSize,
 	)
 
+	var staged []*types.Chunk
 	for i := 0; i < remainingEntries; i += faqImportBatchSize {
 		batchStartTime := time.Now()
 		end := i + faqImportBatchSize
@@ -1549,11 +1535,18 @@ func (s *knowledgeService) executeFAQImport(ctx context.Context, taskID string, 
 			if entry.ID != nil && *entry.ID > 0 {
 				chunk.SeqID = *entry.ID
 			}
+			if entry.IsRecommended == nil || *entry.IsRecommended {
+				chunk.Flags |= types.ChunkFlagRecommended
+			}
 			if err := chunk.SetFAQMetadata(meta); err != nil {
 				return fmt.Errorf("failed to set FAQ metadata: %w", err)
 			}
 			chunks = append(chunks, chunk)
 			chunkIds = append(chunkIds, chunk.ID)
+		}
+		if payload.Mode == types.FAQBatchModeReplace {
+			staged = append(staged, chunks...)
+			continue
 		}
 		buildDuration := time.Since(buildStartTime)
 		logger.Debugf(ctx, "FAQ import task %s: batch %d-%d built %d chunks in %v, chunk IDs: %v",
@@ -1645,6 +1638,19 @@ func (s *knowledgeService) executeFAQImport(ctx context.Context, taskID string, 
 		)
 	}
 
+	if payload.Mode == types.FAQBatchModeReplace {
+		if err := s.publishFAQReplacement(ctx, kb, faqKnowledge, embeddingModel, staged, chunksToDelete); err != nil {
+			return err
+		}
+		actualProcessed += len(staged)
+		tags := s.loadFAQTagsForChunks(ctx, tenantID, staged)
+		for i, c := range staged {
+			tagID, name := faqTagInfo(tags, c.TagID)
+			progress.SuccessEntries = append(progress.SuccessEntries, types.FAQSuccessEntry{
+				Index: i, SeqID: c.SeqID, TagID: tagID, TagName: name, StandardQuestion: entriesToProcess[i].StandardQuestion,
+			})
+		}
+	}
 	totalDuration := time.Since(totalStartTime)
 	var avgPerEntry time.Duration
 	if actualProcessed > 0 {
@@ -2175,6 +2181,63 @@ func (s *knowledgeService) deleteFAQChunkVectors(ctx context.Context,
 	return s.repo.UpdateKnowledge(ctx, knowledge)
 }
 
+func (s *knowledgeService) publishFAQReplacement(ctx context.Context, kb *types.KnowledgeBase, k *types.Knowledge,
+	model embedding.Embedder, added, retired []*types.Chunk,
+) error {
+	engine, err := retriever.CreateRetrieveEngineForKB(ctx, s.retrieveEngine, s.ownership, k.TenantID, kb.VectorStoreID)
+	if err != nil {
+		return err
+	}
+	size := k.StorageSize
+	var oldIDs, newIDs []string
+	defer func() {
+		removeVersionVectors(ctx, engine, model, types.KnowledgeTypeFAQ, newIDs)
+	}()
+	for _, group := range []struct {
+		rows []*types.Chunk
+		add  bool
+	}{{retired, false}, {added, true}} {
+		for batch := range slices.Chunk(group.rows, faqImportBatchSize) {
+			var infos []*types.IndexInfo
+			for _, c := range batch {
+				items, err := s.buildFAQIndexInfoList(ctx, kb, c)
+				if err != nil {
+					return err
+				}
+				infos = append(infos, items...)
+				if group.add {
+					c.Status = int(types.ChunkStatusIndexed)
+					newIDs = append(newIDs, c.ID)
+				} else {
+					oldIDs = append(oldIDs, c.ID)
+				}
+			}
+			bytes := engine.EstimateStorageSize(ctx, model, infos)
+			if !group.add {
+				size = max(int64(0), size-bytes)
+				continue
+			}
+			size += bytes
+			if err := engine.BatchIndex(ctx, model, infos); err != nil {
+				return fmt.Errorf("stage FAQ index: %w", err)
+			}
+		}
+	}
+	now := time.Now()
+	if err := s.repo.PublishChunks(ctx, k, map[string]interface{}{"updated_at": now, "processed_at": now}, added, oldIDs, size); err != nil {
+		if len(newIDs) > 0 {
+			row, lookup := s.chunkRepo.GetChunkByID(context.WithoutCancel(ctx), k.TenantID, newIDs[0])
+			if row != nil || !errors.Is(lookup, repository.ErrChunkNotFound) {
+				newIDs = nil
+			}
+		}
+		return err
+	}
+	newIDs = nil
+	removeVersionVectors(ctx, engine, model, types.KnowledgeTypeFAQ, oldIDs)
+	return nil
+}
+
 func faqImportCompletedOutcome(successCount, failedCount, skippedCount int) types.AuditOutcome {
 	if successCount > 0 && (failedCount > 0 || skippedCount > 0) {
 		return types.AuditOutcomePartial
@@ -2208,8 +2271,11 @@ func faqImportActivityDetails(payload *types.FAQImportPayload, progress *types.F
 		details["failed"] = progress.FailedCount
 	}
 	skipped := progress.SkippedCount
+	if progress.PartialFailedCount > 0 {
+		details["partial_failed"] = progress.PartialFailedCount
+	}
 	if skipped <= 0 && total > 0 {
-		skipped = total - progress.SuccessCount - progress.FailedCount
+		skipped = total - progress.SuccessCount - progress.FailedCount - progress.PartialFailedCount
 		if skipped < 0 {
 			skipped = 0
 		}
@@ -2350,10 +2416,10 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 	// 保存原始总数量
 	originalTotalEntries := len(payload.Entries)
 
-	// 初始化进度
-	// 检查是否已有验证结果（用于重试时跳过验证）
-	// 注意：必须在保存新 progress 之前查询，否则会被覆盖
 	existingProgress, _ := s.GetFAQImportProgress(ctx, payload.TaskID)
+	if existingProgress != nil && existingProgress.Status == types.FAQImportStatusCompleted {
+		return s.clearRunningFAQImportInfoIfMatches(ctx, payload.KBID, payload.TaskID, payload.InstanceID, payload.EnqueuedAt)
+	}
 
 	progress := &types.FAQImportProgress{
 		TaskID:         payload.TaskID,
@@ -2376,24 +2442,12 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 		logger.Warnf(ctx, "Failed to save initial FAQ import progress: %v", err)
 	}
 
-	var validEntryIndices []int
-	if existingProgress != nil && len(existingProgress.ValidEntryIndices) > 0 {
-		// 重试时直接使用之前的验证结果
-		validEntryIndices = existingProgress.ValidEntryIndices
-		progress.FailedCount = existingProgress.FailedCount
-		progress.FailedEntries = existingProgress.FailedEntries
-		logger.Infof(ctx, "Reusing previous validation result: valid=%d, failed=%d",
-			len(validEntryIndices), progress.FailedCount)
-	} else {
-		// 第一步：执行验证（无论是 dry run 还是 import 模式都需要验证）
-		validEntryIndices = s.executeFAQDryRunValidation(ctx, &payload, progress)
-		// 保存验证通过的索引，用于重试时跳过验证
-		progress.ValidEntryIndices = validEntryIndices
-		if err := s.saveFAQImportProgress(ctx, progress); err != nil {
-			logger.Warnf(ctx, "Failed to save validation result: %v", err)
-		}
-		logger.Infof(ctx, "FAQ validation completed: total=%d, valid=%d, failed=%d",
-			originalTotalEntries, len(validEntryIndices), progress.FailedCount)
+	// Validation also edits similar/negative questions. Indices alone cannot
+	// reconstruct that normalized payload after a queue retry.
+	validEntryIndices := s.executeFAQDryRunValidation(ctx, &payload, progress)
+	progress.ValidEntryIndices = validEntryIndices
+	if err := s.saveFAQImportProgress(ctx, progress); err != nil {
+		logger.Warnf(ctx, "Failed to save validation result: %v", err)
 	}
 
 	// Dry run 模式：验证完成后直接返回结果
@@ -2418,24 +2472,6 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 	progress.UpdatedAt = time.Now().Unix()
 	if err := s.saveFAQImportProgress(ctx, progress); err != nil {
 		logger.Warnf(ctx, "Failed to update FAQ import progress: %v", err)
-	}
-
-	// 检查任务状态 - 幂等性处理（复用之前获取的 existingProgress）
-	var processedCount int
-	if existingProgress != nil {
-		if existingProgress.Status == types.FAQImportStatusCompleted {
-			logger.Infof(ctx, "FAQ import already completed, skipping: %s", payload.TaskID)
-			if clearErr := s.clearRunningFAQImportInfoIfMatches(ctx, payload.KBID, payload.TaskID, payload.InstanceID, payload.EnqueuedAt); clearErr != nil {
-				logger.Warnf(ctx, "Failed to clear running FAQ import info for completed task: %v", clearErr)
-			}
-			return nil // 幂等：已完成的任务直接返回
-		}
-		// 获取已处理的数量（注意：这是相对于 validEntries 的索引）
-		processedCount = existingProgress.Processed - progress.FailedCount // 已处理数 - 验证失败数 = 已导入的有效条目数
-		if processedCount < 0 {
-			processedCount = 0
-		}
-		logger.Infof(ctx, "Resuming FAQ import from progress: %d/%d (valid entries)", processedCount, len(validEntries))
 	}
 
 	// 幂等性处理：清理可能已部分处理的chunks和索引数据
@@ -2474,30 +2510,15 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 		}
 	}
 
-	// 如果已经处理了一部分有效条目，从该位置继续
-	entriesToImport := validEntries
-	importMode := payload.Mode
-	if processedCount > 0 && processedCount < len(validEntries) {
-		entriesToImport = validEntries[processedCount:]
-		// 重试场景下，如果之前已经处理了一部分数据，需要切换到 Append 模式
-		// 因为 Replace 模式的删除操作在第一次运行时已经执行过了
-		// 如果继续使用 Replace 模式，calculateReplaceOperations 会将之前成功导入的数据标记为删除
-		// 导致数据丢失
-		if payload.Mode == types.FAQBatchModeReplace {
-			importMode = types.FAQBatchModeAppend
-			logger.Infof(ctx, "Switching to Append mode for retry, original mode was Replace")
-		}
-		logger.Infof(ctx, "Continuing FAQ import from entry %d, remaining: %d entries", processedCount, len(entriesToImport))
-	}
-
-	// 构建FAQBatchUpsertPayload（使用验证通过的有效条目）
+	// Recompute the delta against committed rows. Skips and merges are not a
+	// contiguous prefix of the original input.
 	faqPayload := &types.FAQBatchUpsertPayload{
-		Entries: entriesToImport,
-		Mode:    importMode,
+		Entries: validEntries,
+		Mode:    payload.Mode,
 	}
 
 	// 执行FAQ导入（传入已处理的偏移量，用于进度计算）
-	if err := s.executeFAQImport(ctx, payload.TaskID, payload.KBID, faqPayload, payload.TenantID, progress.FailedCount+processedCount, progress); err != nil {
+	if err := s.executeFAQImport(ctx, payload.TaskID, payload.KBID, faqPayload, payload.TenantID, progress.FailedCount, progress); err != nil {
 		logger.Errorf(ctx, "FAQ import task failed: %s, error: %v", payload.TaskID, err)
 		// 如果是最后一次重试，更新状态为失败
 		if isLastRetry {
@@ -2641,6 +2662,9 @@ func (s *knowledgeService) finalizeFAQValidation(ctx context.Context, payload *t
 
 	if !payload.DryRun {
 		outcome := faqImportCompletedOutcome(progress.SuccessCount, progress.FailedCount, progress.SkippedCount)
+		if progress.PartialFailedCount > 0 {
+			outcome = types.AuditOutcomePartial
+		}
 		s.recordFAQImportKBActivity(ctx, payload, progress, originalTotalEntries,
 			types.AuditActionFAQImportCompleted, outcome)
 	}

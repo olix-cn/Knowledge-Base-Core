@@ -17,6 +17,7 @@ type ChunkRepository interface {
 	// ListAllChunksByKnowledgeID includes every type and storage status for
 	// scoped lifecycle operations; UI pagination hides unindexed chunks.
 	ListAllChunksByKnowledgeID(ctx context.Context, tenantID uint64, knowledgeID string) ([]*types.Chunk, error)
+	ListReadableChunksAfter(ctx context.Context, tenantID uint64, knowledgeID string, index int, id string, limit int) ([]*types.Chunk, error)
 
 	// CreateChunks creates chunks
 	CreateChunks(ctx context.Context, chunks []*types.Chunk) error

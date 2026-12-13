@@ -43,6 +43,15 @@ func (r *replaceFileRepo) UpdateKnowledgeColumn(_ context.Context, _ string, col
 	return nil
 }
 
+func (r *replaceFileRepo) UpdateSourceVersion(ctx context.Context, current *types.Knowledge, values map[string]interface{}) (bool, error) {
+	if current.FileHash != r.row.FileHash || current.FilePath != r.row.FilePath ||
+		current.ParseStatus != r.row.ParseStatus || !current.UpdatedAt.Equal(r.row.UpdatedAt) {
+		return false, nil
+	}
+	err := r.UpdateKnowledgeColumns(ctx, current.ID, values)
+	return err == nil, err
+}
+
 func (r *replaceFileRepo) UpdateKnowledgeColumns(_ context.Context, _ string, values map[string]interface{}) error {
 	r.columnsCalls++
 	if r.columnsCalls != r.failColumnsCall {
@@ -239,15 +248,20 @@ func TestReplaceKnowledgeFilePreservesIDAndReparsesNewContent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, h.original.ID, got.ID)
 	row := h.repo.row
-	assert.Equal(t, "new/file.md", row.FilePath)
-	assert.Equal(t, md5Hex(content), row.FileHash)
-	assert.Equal(t, int64(len(content)), row.FileSize)
-	assert.Equal(t, "b.md", row.FileName)
-	assert.Equal(t, "b.md", row.Title, "a title that mirrored the file name follows the rename")
-	assert.Equal(t, "notes/sub", row.FolderPath)
+	assert.Equal(t, h.original.FilePath, row.FilePath)
+	assert.Equal(t, h.original.FileHash, row.FileHash)
+	assert.Equal(t, h.original.FileName, row.FileName)
+	assert.Equal(t, h.original.Title, row.Title)
 	assert.Equal(t, types.ParseStatusPending, row.ParseStatus)
-
-	metadata, err := row.Metadata.Map()
+	require.Len(t, h.tasks.payloads, 1)
+	next := h.tasks.payloads[0].Replacement
+	require.NotNil(t, next)
+	assert.Equal(t, row.GetMetadata()[replacementTokenKey], next.Token)
+	assert.Equal(t, md5Hex(content), next.Hash)
+	assert.Equal(t, int64(len(content)), next.Size)
+	assert.Equal(t, "b.md", next.Title)
+	assert.Equal(t, "notes/sub", next.Folder)
+	metadata, err := next.Metadata.Map()
 	require.NoError(t, err)
 	assert.Equal(t, "notes/a.md", metadata["external_id"])
 	assert.Equal(t, "2026-09-14T00:00:00Z", metadata["source_updated_at"])
@@ -256,8 +270,10 @@ func TestReplaceKnowledgeFilePreservesIDAndReparsesNewContent(t *testing.T) {
 	require.Len(t, h.tasks.payloads, 1)
 	assert.Equal(t, h.original.ID, h.tasks.payloads[0].KnowledgeID)
 	assert.Equal(t, "new/file.md", h.tasks.payloads[0].FilePath)
-	assert.Equal(t, []string{"save", "dequeue:knowledge-1", "enqueue", "delete:old/file.md"}, h.events,
-		"queued parse tasks are dropped before reparse; the old file is deleted only after enqueue")
+	assert.Equal(t, []string{"save", "enqueue"}, h.events)
+	_, err = h.replace(t, "# conflicting body", "notes/sub/c.md", nil)
+	require.Error(t, err)
+	assert.Equal(t, []string{"save", "enqueue"}, h.events)
 }
 
 func TestReplaceKnowledgeFileUnchangedContentSkipsReparse(t *testing.T) {
@@ -309,9 +325,9 @@ func TestReplaceKnowledgeFileCommittedUpdateReportedAsFailedContinuesReparse(t *
 
 	require.NoError(t, err)
 	require.Equal(t, h.original.ID, got.ID)
-	assert.Equal(t, "new/file.md", h.repo.row.FilePath)
+	assert.Equal(t, h.original.FilePath, h.repo.row.FilePath)
 	assert.Equal(t, types.ParseStatusPending, h.repo.row.ParseStatus)
-	assert.Equal(t, []string{"old/file.md"}, h.store.deleted)
+	assert.Empty(t, h.store.deleted)
 	require.Len(t, h.tasks.payloads, 1)
 }
 
@@ -331,7 +347,7 @@ func TestReplaceKnowledgeFileReparseFailureRestoresPreviousSource(t *testing.T) 
 	assert.Equal(t, h.original.Title, row.Title)
 	assert.Equal(t, h.original.FolderPath, row.FolderPath)
 	assert.JSONEq(t, string(h.original.Metadata), string(row.Metadata))
-	assert.Equal(t, types.ParseStatusFailed, row.ParseStatus, "the old index may already be cleaned up")
+	assert.Equal(t, h.original.ParseStatus, row.ParseStatus)
 	assert.Equal(t, []string{"new/file.md"}, h.store.deleted)
 }
 
@@ -343,7 +359,7 @@ func TestReplaceKnowledgeFileRestoreFailureKeepsBothFiles(t *testing.T) {
 	_, err := h.replace(t, "# new body", "notes/a.md", nil)
 
 	require.Error(t, err)
-	assert.Equal(t, "new/file.md", h.repo.row.FilePath)
+	assert.Equal(t, h.original.FilePath, h.repo.row.FilePath)
 	assert.Empty(t, h.store.deleted)
 }
 
@@ -383,8 +399,9 @@ func TestReplaceKnowledgeFileBareCustomNameKeepsFolder(t *testing.T) {
 	_, err := h.replace(t, "# new body", "b.md", nil)
 
 	require.NoError(t, err)
-	assert.Equal(t, "notes", h.repo.row.FolderPath, "a basename must not move the document to the KB root")
-	assert.Equal(t, "b.md", h.repo.row.FileName)
+	require.Len(t, h.tasks.payloads, 1)
+	assert.Equal(t, "notes", h.tasks.payloads[0].Replacement.Folder)
+	assert.Equal(t, "b.md", h.tasks.payloads[0].FileName)
 }
 
 func TestReplaceKnowledgeFileIgnoresStorageQuota(t *testing.T) {
@@ -400,17 +417,15 @@ func TestReplaceKnowledgeFileIgnoresStorageQuota(t *testing.T) {
 	assert.Equal(t, types.ParseStatusPending, h.repo.row.ParseStatus)
 }
 
-func TestReplaceKnowledgeFileDequeuesInProgressParse(t *testing.T) {
+func TestReplaceKnowledgeFileLeavesInProgressParseAlone(t *testing.T) {
 	h := newReplaceFileHarness(t)
 	h.repo.row.ParseStatus = types.ParseStatusProcessing
 
-	got, err := h.replace(t, "# new body", "notes/a.md", nil)
-
-	require.NoError(t, err)
-	require.Equal(t, h.original.ID, got.ID)
-	assert.Contains(t, h.events, "dequeue:knowledge-1")
-	assert.Equal(t, types.ParseStatusPending, h.repo.row.ParseStatus)
-	assert.Equal(t, "disabled", h.repo.row.EnableStatus)
+	_, err := h.replace(t, "# new body", "notes/a.md", nil)
+	require.Error(t, err)
+	assert.Empty(t, h.events)
+	assert.Equal(t, types.ParseStatusProcessing, h.repo.row.ParseStatus)
+	assert.Equal(t, h.original.EnableStatus, h.repo.row.EnableStatus)
 }
 
 func TestReplaceKnowledgeFileRejectsFAQKnowledgeBase(t *testing.T) {

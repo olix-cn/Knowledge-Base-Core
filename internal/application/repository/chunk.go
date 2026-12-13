@@ -340,6 +340,18 @@ func (r *chunkRepository) ListPagedChunksByKnowledgeID(
 	return chunks, total, nil
 }
 
+// Match the first page's ordering, including FAQ rows sharing chunk_index 0.
+func (r *chunkRepository) ListReadableChunksAfter(ctx context.Context, tenantID uint64, knowledgeID string, index int, id string, limit int) ([]*types.Chunk, error) {
+	var rows []*types.Chunk
+	err := r.db.WithContext(ctx).
+		Where("tenant_id = ? AND knowledge_id = ? AND is_enabled = ?", tenantID, knowledgeID, true).
+		Where("chunk_type IN ? AND status IN ?", []types.ChunkType{types.ChunkTypeText, types.ChunkTypeFAQ},
+			[]int{int(types.ChunkStatusIndexed), int(types.ChunkStatusDefault)}).
+		Where("chunk_index > ? OR (chunk_index = ? AND id > ?)", index, index, id).
+		Order("chunk_index ASC, id ASC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 func (r *chunkRepository) ListChunkByParentID(
 	ctx context.Context,
 	tenantID uint64,
@@ -862,8 +874,9 @@ func (r *chunkRepository) ListAllFAQChunksByKnowledgeID(
 	for {
 		var batchChunks []*types.Chunk
 		if err := r.db.WithContext(ctx).
-			Select("id, content_hash").
+			Select("id, content_hash, tag_id, is_enabled, flags, metadata, content, knowledge_id, knowledge_base_id, tenant_id, chunk_type").
 			Where("tenant_id = ? AND knowledge_id = ? AND chunk_type = ?", tenantID, knowledgeID, types.ChunkTypeFAQ).
+			Order("id ASC").
 			Offset(offset).
 			Limit(batchSize).
 			Find(&batchChunks).Error; err != nil {

@@ -210,7 +210,7 @@ func (t *ReadDocumentTool) resolveTarget(ctx context.Context, id string) (*types
 			"id %s is neither a document (doc://N) nor a chunk (chunk://N) in the current scope", id)
 	}
 	authorizedChunk, authErr := authorizeChunkInSearchTargets(
-		ctx, t.searchTargets, id, t.chunkService, t.knowledgeService,
+		ctx, t.searchTargets, chunk, t.knowledgeService,
 	)
 	if authErr != nil {
 		return nil, nil, fmt.Errorf("chunk is not accessible: %w", authErr)
@@ -414,7 +414,6 @@ func (t *ReadDocumentTool) readByQuery(
 	emitted := make(map[string]bool)
 	matchCount := 0
 	truncated := false
-	var total int64
 	var prev *types.Chunk
 	forceNext := false
 	// Start one chunk before offset so a match at offset still gets its
@@ -437,19 +436,16 @@ func (t *ReadDocumentTool) readByQuery(
 		used += cost
 	}
 
+	chunks, total, err := t.listChunks(ctx, knowledge, page, readDocumentScanPageSize)
+	if err != nil {
+		return &Result{Success: false, Error: err.Error()}, err
+	}
+	base := (page - 1) * readDocumentScanPageSize
 scan:
-	for {
-		chunks, pageTotal, err := t.listChunks(ctx, knowledge, page, readDocumentScanPageSize)
-		if err != nil {
-			return &Result{Success: false, Error: err.Error()}, err
-		}
-		total = pageTotal
-		if len(chunks) == 0 {
-			break
-		}
+	for len(chunks) > 0 {
 		enrichChunkImageInfo(ctx, t.chunkService.GetRepository(), tenantID, chunks)
 		for i, c := range chunks {
-			position := (page-1)*readDocumentScanPageSize + i
+			position := base + i
 			if position < offset {
 				// Before the requested start: only its text as context.
 				prev = c
@@ -488,10 +484,16 @@ scan:
 			}
 			prev = c
 		}
-		if int64(page*readDocumentScanPageSize) >= total {
+		base += len(chunks)
+		if int64(base) >= total {
 			break
 		}
-		page++
+		last := chunks[len(chunks)-1]
+		chunks, err = t.chunkService.GetRepository().ListReadableChunksAfter(ctx, tenantID, knowledge.ID,
+			last.ChunkIndex, last.ID, readDocumentScanPageSize)
+		if err != nil {
+			return &Result{Success: false, Error: err.Error()}, err
+		}
 	}
 
 	data := t.buildData(knowledge, total, rows)

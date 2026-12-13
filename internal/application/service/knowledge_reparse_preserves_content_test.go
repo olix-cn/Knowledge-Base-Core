@@ -662,11 +662,8 @@ func TestSupersededReparseWorkerDoesNotClobberNewerIndexedContent(t *testing.T) 
 		"stale Attempt 2 must not subtract Attempt 3's StorageUsed")
 }
 
-// TestReplaceKnowledgeFileRemovesRetiredSourceContentSynchronously verifies
-// that ReplaceKnowledgeFile (tasksDequeued=true) still cleans up the retired
-// file's chunks, index, images and storage synchronously so old file content
-// is never served under the replacement filename while queued.
-func TestReplaceKnowledgeFileRemovesRetiredSourceContentSynchronously(t *testing.T) {
+// Search results must describe the same source as the visible chunks.
+func TestReplaceKnowledgeFilePublishesSourceAndChunksTogether(t *testing.T) {
 	h := newReparseE2EHarness(t)
 	ctx := h.writeCtx()
 
@@ -681,17 +678,15 @@ func TestReplaceKnowledgeFileRemovesRetiredSourceContentSynchronously(t *testing
 	replaced, err := h.svc.ReplaceKnowledgeFile(ctx, indexedDoc.ID, replacementFH, "public-v2.md", nil)
 	require.NoError(t, err)
 	require.Equal(t, types.ParseStatusPending, replaced.ParseStatus)
-	require.Equal(t, "disabled", replaced.EnableStatus)
-
-	// Before the replacement worker runs, the retired file's content is already gone.
-	require.Empty(t, h.vectorSearchWithModel("embed-4d", "secretv1token"),
-		"retired file's chunks and vectors must not be served under the new filename")
-	require.False(t, resourceReadable(ctx, h.fileSvc, oldRefs[0]),
-		"retired file's extracted image must be removed synchronously")
+	require.Equal(t, indexedDoc.EnableStatus, replaced.EnableStatus)
+	v1 := h.vectorSearchWithModel("embed-4d", "secretv1token")
+	require.Len(t, v1, 1)
+	require.Equal(t, indexedDoc.FileName, v1[0].KnowledgeFilename)
+	require.True(t, resourceReadable(ctx, h.fileSvc, oldRefs[0]))
 
 	var midTenant types.Tenant
 	require.NoError(t, h.db.First(&midTenant, "id = ?", h.tenant.ID).Error)
-	require.Zero(t, midTenant.StorageUsed)
+	require.Equal(t, indexedDoc.StorageSize, midTenant.StorageUsed)
 
 	// Running the queued replacement worker indexes the new file cleanly.
 	tasks := h.queue.takeTasks(types.TypeDocumentProcess)
@@ -701,4 +696,28 @@ func TestReplaceKnowledgeFileRemovesRetiredSourceContentSynchronously(t *testing
 	v2Hits := h.vectorSearchWithModel("embed-4d", "publicv2token")
 	require.Len(t, v2Hits, 1)
 	require.Equal(t, "public-v2.md", v2Hits[0].KnowledgeFilename)
+	require.Empty(t, h.vectorSearchWithModel("embed-4d", "secretv1token"))
+	require.False(t, resourceReadable(ctx, h.fileSvc, oldRefs[0]))
+}
+
+func TestFailedReplacementPreservesSearchableSource(t *testing.T) {
+	h := newReparseE2EHarness(t)
+	ctx := h.writeCtx()
+	doc, _ := h.ingestPDF("doc-failed-replacement", "first.pdf", "# Original\n\noriginaltoken\n", "summary")
+	fh, err := bytesToFileHeader([]byte("unreadable"), "second.pdf")
+	require.NoError(t, err)
+	_, err = h.svc.ReplaceKnowledgeFile(ctx, doc.ID, fh, "second.pdf", nil, doc.FileHash)
+	require.NoError(t, err)
+	tasks := h.queue.takeTasks(types.TypeDocumentProcess)
+	require.Len(t, tasks, 1)
+	h.docReader.readErr = status.Error(codes.Unavailable, "reader unavailable")
+	_ = h.svc.ProcessDocument(types.WithTaskRetryMetadata(context.Background(), 3, 3), tasks[0])
+	var saved types.Knowledge
+	require.NoError(t, h.db.First(&saved, "id = ?", doc.ID).Error)
+	require.Equal(t, types.ParseStatusFailed, saved.ParseStatus)
+	require.Equal(t, doc.FilePath, saved.FilePath)
+	require.Equal(t, doc.FileHash, saved.FileHash)
+	require.Equal(t, doc.StorageSize, saved.StorageSize)
+	require.Empty(t, saved.GetMetadata()[replacementTokenKey])
+	require.Len(t, h.vectorSearchWithModel("embed-4d", "originaltoken"), 1)
 }

@@ -753,14 +753,13 @@ func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowle
 		cleanupErr = errors.Join(cleanupErr, err)
 	}
 
-	if knowledge.StorageSize > 0 {
-		tenantInfo.StorageUsed -= knowledge.StorageSize
-		if tenantInfo.StorageUsed < 0 {
-			tenantInfo.StorageUsed = 0
+	if knowledge.StorageSize > 0 && cleanupErr == nil {
+		released, err := s.repo.ReleaseIndexedStorage(ctx, knowledge)
+		if err != nil {
+			return err
 		}
-		if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, -knowledge.StorageSize); err != nil {
-			logger.GetLogger(ctx).WithField("error", err).Error("Failed to adjust storage usage during manual cleanup")
-			cleanupErr = errors.Join(cleanupErr, err)
+		if released {
+			tenantInfo.StorageUsed = max(int64(0), tenantInfo.StorageUsed-knowledge.StorageSize)
 		}
 		knowledge.StorageSize = 0
 	}

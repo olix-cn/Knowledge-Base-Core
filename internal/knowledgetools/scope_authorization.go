@@ -112,23 +112,11 @@ func authorizeLoadedKnowledge(
 func authorizeChunkInSearchTargets(
 	ctx context.Context,
 	searchTargets types.SearchTargets,
-	chunkID string,
-	chunkService interfaces.ChunkService,
+	chunk *types.Chunk,
 	knowledgeService interfaces.KnowledgeService,
 ) (*types.Chunk, error) {
-	chunkID = strings.TrimSpace(chunkID)
-	if chunkID == "" {
-		return nil, fmt.Errorf("chunk_id is required")
-	}
-	if chunkService == nil {
-		return nil, fmt.Errorf("chunk service is unavailable")
-	}
-	chunk, err := chunkService.GetChunkByIDOnly(ctx, chunkID)
-	if err != nil || chunk == nil {
-		if err == nil {
-			err = fmt.Errorf("empty result")
-		}
-		return nil, fmt.Errorf("chunk %s not found: %w", chunkID, err)
+	if chunk == nil || chunk.ID == "" {
+		return nil, fmt.Errorf("chunk is required")
 	}
 	if !chunk.IsEnabled {
 		return nil, fmt.Errorf("chunk %s is disabled", chunk.ID)

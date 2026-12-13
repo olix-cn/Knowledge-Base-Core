@@ -104,7 +104,7 @@ func (h KnowledgeTools) run(c *gin.Context, name string, allowIssue bool) {
 				return
 			}
 		}
-		tool = kt.NewSearchKnowledgeTool(h.Bases, h.Documents, h.Chunks, targets, model, config)
+		tool = kt.NewSearchKnowledgeTool(h.Bases, h.Documents, h.Chunks, targets, model, config).WithBases(bases)
 	case kt.ToolListDocuments:
 		tool = kt.NewListDocumentsTool(h.Documents, targets)
 	case kt.ToolReadDocument:

@@ -633,6 +633,74 @@ func (r *knowledgeRepository) UpdateKnowledgeColumns(
 	return r.db.WithContext(ctx).Model(&types.Knowledge{}).Where("id = ?", id).Updates(values).Error
 }
 
+func (r *knowledgeRepository) UpdateSourceVersion(ctx context.Context, current *types.Knowledge, values map[string]interface{}) (bool, error) {
+	result := r.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where("tenant_id = ? AND id = ? AND file_path = ? AND file_hash = ?",
+			current.TenantID, current.ID, current.FilePath, current.FileHash).
+		Where("parse_status = ? AND updated_at = ?", current.ParseStatus, current.UpdatedAt).
+		Updates(values)
+	return result.RowsAffected == 1, result.Error
+}
+
+// PublishChunks commits the source, visible chunks and both usage counters
+// together. External indexes are staged by fresh chunk ID before this call.
+func (r *knowledgeRepository) PublishChunks(ctx context.Context, current *types.Knowledge, values map[string]interface{}, added []*types.Chunk, retired []string, size int64) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		values["storage_size"] = size
+		res := tx.Model(&types.Knowledge{}).
+			Where("tenant_id = ? AND id = ? AND knowledge_base_id = ?", current.TenantID, current.ID, current.KnowledgeBaseID).
+			Where("updated_at = ? AND parse_status = ? AND storage_size = ?", current.UpdatedAt, current.ParseStatus, current.StorageSize).
+			Updates(values)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrChunkRevisionConflict
+		}
+		cr := &chunkRepository{db: tx}
+		if err := cr.DeleteChunks(ctx, current.TenantID, retired); err != nil {
+			return err
+		}
+		if err := cr.CreateChunks(ctx, added); err != nil {
+			return err
+		}
+		return adjustPublishedStorage(tx, current.TenantID, size-current.StorageSize)
+	})
+}
+
+func adjustPublishedStorage(tx *gorm.DB, tenantID uint64, delta int64) error {
+	if delta == 0 {
+		return nil
+	}
+	q := tx.Model(&types.Tenant{}).Where("id = ?", tenantID)
+	if delta > 0 {
+		q = q.Where("storage_quota <= 0 OR storage_used + ? <= storage_quota", delta)
+	}
+	res := q.Update("storage_used", gorm.Expr("CASE WHEN storage_used + ? < 0 THEN 0 ELSE storage_used + ? END", delta, delta))
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return types.NewStorageQuotaExceededError()
+	}
+	return nil
+}
+
+func (r *knowledgeRepository) ReleaseIndexedStorage(ctx context.Context, current *types.Knowledge) (bool, error) {
+	released := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&types.Knowledge{}).
+			Where("tenant_id = ? AND id = ? AND storage_size = ?", current.TenantID, current.ID, current.StorageSize).
+			Update("storage_size", 0)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		released = true
+		return adjustPublishedStorage(tx, current.TenantID, -current.StorageSize)
+	})
+	return released && err == nil, err
+}
+
 // UpdateActiveDeletingKnowledgeColumns only touches rows that are still visible
 // to normal queries and have not moved out of the transient deleting state.
 func (r *knowledgeRepository) UpdateActiveDeletingKnowledgeColumns(

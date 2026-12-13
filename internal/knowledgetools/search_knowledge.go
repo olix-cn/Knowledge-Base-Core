@@ -108,6 +108,7 @@ type searchResultWithMeta struct {
 // keyword or hybrid mode and returns reranked, de-duplicated chunks.
 type SearchKnowledgeTool struct {
 	BaseTool
+	bases                map[string]*types.KnowledgeBase
 	knowledgeBaseService interfaces.KnowledgeBaseService
 	knowledgeService     interfaces.KnowledgeService
 	chunkService         interfaces.ChunkService
@@ -131,6 +132,30 @@ type SearchKnowledgeTool struct {
 func (t *SearchKnowledgeTool) WithContextImages(enabled bool) *SearchKnowledgeTool {
 	t.contextImages = enabled
 	return t
+}
+
+// WithBases reuses the request's validated snapshot for recall and reranking.
+func (t *SearchKnowledgeTool) WithBases(bases []*types.KnowledgeBase) *SearchKnowledgeTool {
+	t.bases = make(map[string]*types.KnowledgeBase, len(bases))
+	for _, kb := range bases {
+		if kb != nil {
+			t.bases[kb.ID] = kb
+		}
+	}
+	return t
+}
+
+func (t *SearchKnowledgeTool) loadBases(ctx context.Context, ids []string) ([]*types.KnowledgeBase, error) {
+	if t.bases == nil {
+		return t.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, ids)
+	}
+	out := make([]*types.KnowledgeBase, 0, len(ids))
+	for _, id := range ids {
+		if kb := t.bases[id]; kb != nil {
+			out = append(out, kb)
+		}
+	}
+	return out, nil
 }
 
 // WithPatternFilter restricts results to chunks whose text matches re. The
@@ -227,7 +252,7 @@ func (t *SearchKnowledgeTool) Execute(ctx context.Context, args json.RawMessage)
 	}
 
 	kbIDs := searchTargets.GetAllKnowledgeBaseIDs()
-	kbList, err := t.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, kbIDs)
+	kbList, err := t.loadBases(ctx, kbIDs)
 	if err != nil {
 		logger.Warnf(ctx, "[Tool][SearchKnowledge] Failed to load knowledge bases %v: %v", kbIDs, err)
 	}
@@ -412,27 +437,8 @@ func (t *SearchKnowledgeTool) formatWithinBudget(
 	kbIDs []string,
 	query, mode string,
 ) (*Result, int) {
-	budget := OutputBudget(ctx) * 4 / 5
 	result := t.formatOutput(ctx, results, kbIDs, query, mode)
-	if len(results) <= 1 || utf8.RuneCountInString(result.Output) <= budget {
-		return result, 0
-	}
-
-	// Each added row increases the rendered size. Search for the longest
-	// ranked prefix that fits, keeping the first row even if it is oversized.
-	best := 1
-	result = t.formatOutput(ctx, results[:best], kbIDs, query, mode)
-	for low, high := 2, len(results)-1; low <= high; {
-		mid := low + (high-low)/2
-		candidate := t.formatOutput(ctx, results[:mid], kbIDs, query, mode)
-		if utf8.RuneCountInString(candidate.Output) <= budget {
-			best, result = mid, candidate
-			low = mid + 1
-		} else {
-			high = mid - 1
-		}
-	}
-	return result, len(results) - best
+	return result, len(results) - result.Data["count"].(int)
 }
 
 // emptySearchStatement describes an empty result, including any mode
@@ -867,7 +873,7 @@ func (t *SearchKnowledgeTool) rerankResults(
 	if t.knowledgeBaseService != nil {
 		opts.LoadImage = t.knowledgeBaseService.ReadChunkImage
 		if ids := types.SearchResultKnowledgeBaseIDs(rows); len(ids) > 0 {
-			kbs, err := t.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, ids)
+			kbs, err := t.loadBases(ctx, ids)
 			if err != nil {
 				logger.Warnf(ctx, "[Tool][SearchKnowledge] Failed to read question generation config: %v", err)
 			} else {
@@ -1049,19 +1055,20 @@ func (t *SearchKnowledgeTool) formatOutput(
 	}
 
 	kbCounts := make(map[string]int)
-	for _, r := range results {
-		kbCounts[r.KnowledgeBaseID]++
+	var body strings.Builder
+	header := func(n int) string {
+		return fmt.Sprintf("<search_results count=\"%d\" mode=\"%s\">\n<query>%s</query>\n", n, xmlEscape(mode), xmlEscape(query))
 	}
-
-	var ob strings.Builder
-	fmt.Fprintf(&ob, "<search_results count=\"%d\" mode=\"%s\">\n", len(results), xmlEscape(mode))
-	fmt.Fprintf(&ob, "<query>%s</query>\n", xmlEscape(query))
-	writeKnowledgeMetadataHeader(&ob, results)
+	const end = "</search_results>"
+	budget := OutputBudget(ctx) * 4 / 5
+	used := utf8.RuneCountInString(header(0)) + len(end)
+	seenMeta := make(map[string]bool)
 
 	formattedResults := make([]map[string]interface{}, 0, len(results))
 	queries := []string{query}
 
 	for i, result := range results {
+		var ob strings.Builder
 		var faqMeta *types.FAQChunkMetadata
 		if result.KnowledgeBaseType == types.KnowledgeBaseTypeFAQ {
 			meta, err := faqMetadataFromResult(result.SearchResult)
@@ -1116,6 +1123,25 @@ func (t *SearchKnowledgeTool) formatOutput(
 		}
 		fmt.Fprintf(&ob, "</%s>\n", tag)
 
+		cost := utf8.RuneCountInString(ob.String())
+		if len(fmt.Sprint(i+1)) > len(fmt.Sprint(i)) {
+			cost++
+		}
+		if result.KnowledgeID != "" && result.KnowledgeCustomMetadata != "" && !seenMeta[result.KnowledgeID] {
+			var meta strings.Builder
+			writeKnowledgeMetadataHeader(&meta, results[i:i+1])
+			cost += utf8.RuneCountInString(meta.String())
+			if len(seenMeta) > 0 {
+				cost -= len("<documents>\n</documents>\n")
+			}
+			seenMeta[result.KnowledgeID] = true
+		}
+		if i > 0 && used+cost > budget {
+			break
+		}
+		used += cost
+		body.WriteString(ob.String())
+		kbCounts[result.KnowledgeBaseID]++
 		row := map[string]interface{}{
 			"result_index":        i + 1,
 			"content":             result.Content,
@@ -1156,7 +1182,11 @@ func (t *SearchKnowledgeTool) formatOutput(
 		}
 		formattedResults = append(formattedResults, row)
 	}
-	ob.WriteString("</search_results>")
+	var ob strings.Builder
+	ob.WriteString(header(len(formattedResults)))
+	writeKnowledgeMetadataHeader(&ob, results[:len(formattedResults)])
+	ob.WriteString(body.String())
+	ob.WriteString(end)
 
 	data["results"] = formattedResults
 	data["count"] = len(formattedResults)

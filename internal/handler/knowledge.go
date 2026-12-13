@@ -2481,12 +2481,12 @@ func (h *KnowledgeHandler) ReplaceKnowledgeSource(c *gin.Context) {
 		return
 	}
 	if expectedHash != knowledge.FileHash {
-		_ = c.Error(errors.NewBadRequestError("The original file has changed"))
+		_ = c.Error(errors.NewConflictError("The original file has changed"))
 		return
 	}
 	result, err := h.kgService.ReplaceKnowledgeFile(ctx, id, file, "", map[string]string{
 		"yhsj_replacement": marker,
-	})
+	}, expectedHash)
 	if err != nil {
 		var duplicate *types.DuplicateKnowledgeError
 		if result != nil && goerrors.As(err, &duplicate) {
