@@ -52,7 +52,15 @@ func readiness(p RouterParams) gin.HandlerFunc {
 				probes["queue"] = func() bool { return p.Redis.Ping(ctx).Err() == nil }
 			}
 			if os.Getenv("DOCREADER_ADDR") != "" {
-				probes["docreader"] = func() bool { return p.Reader != nil && p.Reader.IsConnected() }
+				probes["docreader"] = func() bool {
+					if p.Reader == nil {
+						return false
+					}
+					if probe, ok := p.Reader.(interface{ Ready(context.Context) bool }); ok {
+						return probe.Ready(ctx)
+					}
+					return p.Reader.IsConnected()
+				}
 			}
 			// A slow dependency must not consume the deadline of another probe.
 			checks = make(map[string]bool, len(probes))
@@ -104,10 +112,16 @@ func runtimeMetrics(p RouterParams) gin.HandlerFunc {
 		if p.Operations != nil {
 			var pending, retries int64
 			err := p.Operations.DB.WithContext(ctx).Model(&repository.SourceCleanup{}).
+				Where("abandoned_at IS NULL").
 				Select("COUNT(*), COALESCE(SUM(attempts),0)").Row().Scan(&pending, &retries)
 			if err == nil {
 				data["cleanup_pending"] = pending
 				data["cleanup_attempts"] = retries
+			}
+			var abandoned int64
+			if countErr := p.Operations.DB.WithContext(ctx).Model(&repository.SourceCleanup{}).
+				Where("abandoned_at IS NOT NULL").Count(&abandoned).Error; countErr == nil {
+				data["cleanup_abandoned"] = abandoned
 			}
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "data": data})

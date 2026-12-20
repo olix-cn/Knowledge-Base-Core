@@ -26,6 +26,7 @@ func TestSourceOperationAndUsageMigrations(t *testing.T) {
 	}
 	run("000054_kb_token_usage.up")
 	run("000055_source_operations.up")
+	run("000056_source_cleanup_dead_letter.up")
 	ctx := context.Background()
 	store := NewSourceOperations(db)
 	op := SourceOperation{ID: "v1", TenantID: 7, KBID: "kb", KnowledgeID: "k", CallerID: 9, RequestKey: "request", Digest: "abc", Status: "accepted"}
@@ -66,6 +67,37 @@ func TestSourceOperationAndUsageMigrations(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, UsageCounts{Calls: 2, UnreportedCalls: 1, InputTokens: 10, OutputTokens: 3, TotalTokens: 13}, rows[0].UsageCounts)
+	run("000056_source_cleanup_dead_letter.down")
 	run("000055_source_operations.down")
 	run("000054_kb_token_usage.down")
+}
+
+func TestSourceOperationsPruneKeepsRecentReceipts(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&SourceOperation{}))
+	now := time.Now().UTC()
+	rows := []SourceOperation{
+		{ID: "old-1", TenantID: 1, KBID: "kb", KnowledgeID: "k1", CallerID: 1, RequestKey: "a", Digest: "d", Status: "published", UpdatedAt: now.Add(-48 * time.Hour)},
+		{ID: "old-2", TenantID: 1, KBID: "kb", KnowledgeID: "k2", CallerID: 1, RequestKey: "b", Digest: "d", Status: "failed", UpdatedAt: now.Add(-48 * time.Hour)},
+		{ID: "recent", TenantID: 1, KBID: "kb", KnowledgeID: "k3", CallerID: 1, RequestKey: "c", Digest: "d", Status: "published", UpdatedAt: now},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	store := NewSourceOperations(db)
+	removed, err := store.Prune(context.Background(), now.Add(-24*time.Hour), 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), removed)
+	removed, err = store.Prune(context.Background(), now.Add(-24*time.Hour), 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), removed)
+	removed, err = store.Prune(context.Background(), now.Add(-24*time.Hour), 10)
+	require.NoError(t, err)
+	require.Zero(t, removed)
+	var remaining []SourceOperation
+	require.NoError(t, db.Find(&remaining).Error)
+	require.Len(t, remaining, 1)
+	require.Equal(t, "recent", remaining[0].ID)
 }

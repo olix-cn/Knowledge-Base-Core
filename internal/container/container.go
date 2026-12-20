@@ -907,6 +907,7 @@ func startHousekeepingService(svc *service.HousekeepingService, cleaner interfac
 		return
 	}
 	svc.RetireSources = func(ctx context.Context) { service.RunSourceCleanup(ctx, knowledge, store) }
+	svc.PruneSourceOperations = func(ctx context.Context) { service.PruneSourceOperations(ctx, store) }
 	if err := svc.Start(context.Background()); err != nil {
 		logger.Warnf(context.Background(), "[Container] housekeeping start failed: %v", err)
 	}

@@ -139,6 +139,23 @@ func (p *GRPCDocumentReader) IsConnected() bool {
 	return p.conn != nil
 }
 
+// Ready performs a live ListEngines probe so readiness reflects the remote
+// docreader process rather than only a cached connection handle. Older
+// docreaders that do not implement ListEngines still prove they responded.
+func (p *GRPCDocumentReader) Ready(ctx context.Context) bool {
+	p.mu.RLock()
+	client := p.client
+	p.mu.RUnlock()
+	if client == nil {
+		return false
+	}
+	_, err := client.ListEngines(ctx, &proto.ListEnginesRequest{})
+	if err == nil {
+		return true
+	}
+	return status.Code(err) == codes.Unimplemented
+}
+
 // GetVersionInfo queries the running docreader rather than assuming its image
 // matches the app build. Older docreaders return Unimplemented to the caller.
 func (p *GRPCDocumentReader) GetVersionInfo(ctx context.Context) (string, string, error) {

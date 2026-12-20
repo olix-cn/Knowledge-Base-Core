@@ -101,6 +101,43 @@ func (s *transientFileStore) DeleteFile(ctx context.Context, path string) error 
 	return s.FileService.DeleteFile(ctx, path)
 }
 
+type permanentFailureFileStore struct {
+	interfaces.FileService
+	calls int
+}
+
+func (s *permanentFailureFileStore) DeleteFile(context.Context, string) error {
+	s.calls++
+	return errors.New("storage permanently unavailable")
+}
+
+func TestRetirementAbandonsAfterMaxAttempts(t *testing.T) {
+	h := newReparseE2EHarness(t)
+	ctx := h.writeCtx()
+	k, _ := h.ingestPDF("abandon-doc", "active-abandon.pdf", "# active body", "active")
+	fh, err := bytesToFileHeader([]byte("retired source"), "retired-abandon.pdf")
+	require.NoError(t, err)
+	old, err := h.fileSvc.SaveFile(ctx, fh, k.TenantID, k.ID)
+	require.NoError(t, err)
+	files := &permanentFailureFileStore{FileService: h.fileSvc}
+	h.svc.fileSvc = files
+	job := repository.SourceCleanup{
+		ID: "dead", TenantID: k.TenantID, KBID: k.KnowledgeBaseID, KnowledgeID: k.ID,
+		Kind: "file", Resource: old, Attempts: sourceCleanupMaxAttempts - 1,
+		RetryAt: time.Now().UTC().Add(-time.Minute),
+	}
+	require.NoError(t, h.db.Create(&job).Error)
+	store := repository.NewSourceOperations(h.db)
+	h.svc.drainRetired(ctx, store, nil)
+	require.Equal(t, 1, files.calls)
+	var saved repository.SourceCleanup
+	require.NoError(t, h.db.First(&saved, "id = ?", "dead").Error)
+	require.Equal(t, sourceCleanupMaxAttempts, saved.Attempts)
+	require.NotNil(t, saved.AbandonedAt)
+	h.svc.drainRetired(ctx, store, nil)
+	require.Equal(t, 1, files.calls, "abandoned cleanup jobs must not be retried")
+}
+
 func TestRetirementRetriesOnlyUnreferencedFiles(t *testing.T) {
 	h := newReparseE2EHarness(t)
 	ctx := h.writeCtx()

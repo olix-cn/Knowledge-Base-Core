@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"knowledge-base-core/internal/errors"
+	"knowledge-base-core/internal/logger"
 )
 
 // ErrorHandler 是一个处理应用错误的中间件
@@ -21,13 +22,23 @@ func ErrorHandler() gin.HandlerFunc {
 
 			// 检查是否为应用错误
 			if appErr, ok := errors.IsAppError(err); ok {
+				code, message, details := appErr.Code, appErr.Message, appErr.Details
+				if code == errors.ErrInternalServer {
+					// Internal error text often contains driver, SQL or filesystem
+					// details. Keep the detail in logs and return a generic message.
+					logger.Errorf(c.Request.Context(),
+						"[HTTP] internal error method=%s path=%s message=%q details=%v",
+						c.Request.Method, c.FullPath(), message, details)
+					message = "Internal server error"
+					details = nil
+				}
 				// 返回应用错误
 				c.JSON(appErr.HTTPCode, gin.H{
 					"success": false,
 					"error": gin.H{
-						"code":    appErr.Code,
-						"message": appErr.Message,
-						"details": appErr.Details,
+						"code":    code,
+						"message": message,
+						"details": details,
 					},
 				})
 				return

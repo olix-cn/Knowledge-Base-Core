@@ -22,6 +22,7 @@ type SourceCleanup struct {
 	ModelID     string
 	Attempts    int
 	RetryAt     time.Time
+	AbandonedAt *time.Time
 }
 
 func (SourceCleanup) TableName() string { return "source_cleanup" }
@@ -85,6 +86,24 @@ func (s *SourceOperations) Get(ctx context.Context, tenant, caller uint64, id st
 	var op SourceOperation
 	err := s.DB.WithContext(ctx).Where("tenant_id = ? AND caller_id = ? AND id = ?", tenant, caller, id).First(&op).Error
 	return &op, err
+}
+
+// Prune deletes source operation idempotency records older than before.
+func (s *SourceOperations) Prune(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	var ids []string
+	if err := s.DB.WithContext(ctx).Model(&SourceOperation{}).
+		Where("updated_at < ?", before).Order("updated_at").Limit(limit).
+		Pluck("id", &ids).Error; err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := s.DB.WithContext(ctx).Where("id IN ?", ids).Delete(&SourceOperation{})
+	return res.RowsAffected, res.Error
 }
 
 func (s *SourceOperations) Finish(ctx context.Context, id string, status string) error {

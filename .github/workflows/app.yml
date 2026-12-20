@@ -29,4 +29,37 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
-          test "$(docker compose config --services | sort)" = "$(printf '%s\n' app docreader postgres redis)"
+          test "$(docker compose config --services | sort)" = "$(printf '%s\n' app docreader minio postgres qdrant redis)"
+
+  lint:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install SQLite headers
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Install golangci-lint
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
+            | sh -s -- -b "$(go env GOPATH)/bin" v2.16.0
+      - name: Lint Core
+        run: "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+  race:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+      GOLANG_PROTOBUF_REGISTRATION_CONFLICT: warn
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install SQLite headers
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Race test Core
+        run: go test -race ./internal/router/... ./internal/middleware/... ./internal/application/repository/... ./internal/infrastructure/docparser/...

@@ -1406,13 +1406,8 @@ func (r *chunkRepository) ListRecommendedFAQChunks(
 	}
 	query = query.Where("("+strings.Join(scopeClauses, " OR ")+")", scopeArgs...)
 
-	orderClause := "RANDOM()"
-	if r.db.Dialector.Name() == "mysql" {
-		orderClause = "RAND()"
-	}
-
 	if err := query.
-		Order(orderClause).
+		Order("RANDOM()").
 		Limit(limit).
 		Find(&chunks).Error; err != nil {
 		return nil, err
@@ -1452,25 +1447,12 @@ func (r *chunkRepository) ListRecentDocumentChunksWithQuestions(
 		baseQuery = baseQuery.Where("knowledge_base_id IN ?", kbIDs)
 	}
 
-	orderClause := "RANDOM()"
-	if r.db.Dialector.Name() == "mysql" {
-		orderClause = "RAND()"
-	}
-
 	// Query chunks that have non-empty generated_questions in metadata
 	switch r.db.Name() {
 	case "postgres":
 		if err := baseQuery.
 			Where("metadata IS NOT NULL AND metadata::text != '{}' AND jsonb_array_length(COALESCE(metadata->'generated_questions', '[]'::jsonb)) > 0").
-			Order(orderClause).
-			Limit(limit).
-			Find(&chunks).Error; err != nil {
-			return nil, err
-		}
-	case "mysql":
-		if err := baseQuery.
-			Where("metadata IS NOT NULL AND JSON_LENGTH(JSON_EXTRACT(metadata, '$.generated_questions')) > 0").
-			Order(orderClause).
+			Order("RANDOM()").
 			Limit(limit).
 			Find(&chunks).Error; err != nil {
 			return nil, err
@@ -1478,7 +1460,7 @@ func (r *chunkRepository) ListRecentDocumentChunksWithQuestions(
 	default: // sqlite
 		if err := baseQuery.
 			Where("metadata IS NOT NULL AND json_array_length(json_extract(metadata, '$.generated_questions')) > 0").
-			Order(orderClause).
+			Order("RANDOM()").
 			Limit(limit).
 			Find(&chunks).Error; err != nil {
 			return nil, err

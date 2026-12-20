@@ -15,8 +15,30 @@ import (
 	"knowledge-base-core/internal/types/interfaces"
 )
 
+const (
+	sourceCleanupMaxAttempts  = 12
+	sourceOperationRetention  = 30 * 24 * time.Hour
+	sourceOperationPruneBatch = 500
+)
+
 type retirementStore interface {
 	RetirementStore() *repository.SourceOperations
+}
+
+// PruneSourceOperations removes idempotency receipts past their retention.
+func PruneSourceOperations(ctx context.Context, store *repository.SourceOperations) {
+	if store == nil {
+		return
+	}
+	cutoff := time.Now().UTC().Add(-sourceOperationRetention)
+	removed, err := store.Prune(ctx, cutoff, sourceOperationPruneBatch)
+	if err != nil {
+		logger.Warnf(ctx, "Prune source operations: %v", err)
+		return
+	}
+	if removed > 0 {
+		logger.Infof(ctx, "Pruned %d expired source operation(s)", removed)
+	}
 }
 
 func (s *knowledgeService) drainDocumentCleanup(ctx context.Context, k *types.Knowledge) {
@@ -33,7 +55,8 @@ func RunSourceCleanup(ctx context.Context, svc interfaces.KnowledgeService, stor
 
 func (s *knowledgeService) drainRetired(ctx context.Context, store *repository.SourceOperations, k *types.Knowledge) {
 	now := time.Now().UTC()
-	q := store.DB.WithContext(ctx).Model(&repository.SourceCleanup{})
+	q := store.DB.WithContext(ctx).Model(&repository.SourceCleanup{}).
+		Where("abandoned_at IS NULL")
 	if k != nil {
 		q = q.Where("tenant_id = ? AND knowledge_id = ? AND attempts = 0", k.TenantID, k.ID)
 	} else {
@@ -62,6 +85,16 @@ func (s *knowledgeService) drainRetired(ctx context.Context, store *repository.S
 		cancel()
 		if err != nil {
 			logger.Warnf(ctx, "Source cleanup %s attempt %d: %v", job.ID, attempt, err)
+			if attempt >= sourceCleanupMaxAttempts {
+				abandonedAt := time.Now().UTC()
+				if markErr := db.Model(&repository.SourceCleanup{}).
+					Where("id = ? AND attempts = ?", job.ID, attempt).
+					Update("abandoned_at", abandonedAt).Error; markErr != nil {
+					logger.Warnf(ctx, "Mark cleanup %s abandoned: %v", job.ID, markErr)
+				} else {
+					logger.Errorf(ctx, "Source cleanup %s abandoned after %d attempts: %v", job.ID, attempt, err)
+				}
+			}
 			continue
 		}
 		if err := db.Where("id = ? AND attempts = ?", job.ID, attempt).Delete(&repository.SourceCleanup{}).Error; err != nil {

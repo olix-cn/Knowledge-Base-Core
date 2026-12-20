@@ -15,7 +15,7 @@ if grep -Eq 'github.com/(longbridgeapp/opencc|liuzl/(da|cedar-go)|adamzy/cedar-g
     exit 1
 fi
 
-test -s licenses/sources/modules.tsv
+test -f licenses/sources/modules.tsv
 while read -r module_name module_version checksum; do
     [[ "${checksum}" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid source checksum for ${module_name}" >&2; exit 1; }
     actual_version="$(awk -v name="${module_name}" '$1 == name { print $2 }' go.mod)"
@@ -37,7 +37,6 @@ while read -r module_name module_version checksum; do
 done < licenses/sources/modules.tsv
 
 for file in LICENSE THIRD_PARTY_NOTICES.md licenses/OpenCC-Apache-2.0.txt \
-    licenses/go-sql-driver-mysql-MPL-2.0.txt \
     licenses/Wails-MIT.txt; do
     test -s "${file}"
 done

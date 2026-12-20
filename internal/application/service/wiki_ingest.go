@@ -96,8 +96,9 @@ return proposed
 	// wikiSlugLockWait / Poll bound how long a reduce goroutine blocks
 	// waiting for a contended slug before falling back to a best-effort
 	// skip (matching the pre-existing reduce-failure semantics).
-	wikiSlugLockWait = 2 * time.Minute
-	wikiSlugLockPoll = 50 * time.Millisecond
+	wikiSlugLockWait           = 2 * time.Minute
+	wikiSlugLockPoll           = 50 * time.Millisecond
+	wikiSlugLockReleaseTimeout = 2 * time.Second
 
 	// --- Phase 4: per-KB in-flight cap (standard/Redis mode) --------------
 	//
@@ -984,21 +985,21 @@ func (s *wikiIngestService) claimPendingList(ctx context.Context, kbID string, l
 // time (liteLocks), so same-slug contention cannot occur and fn runs
 // directly. Returns (false, nil) if the lock could not be acquired within
 // wikiSlugLockWait — the caller then treats the slug like a best-effort
-// reduce miss (matching pre-existing reduce-failure handling). On a Redis
-// error we fail OPEN (run fn unlocked): a rare lost-update on a shared page
-// is tolerated by the finalize/dead-link passes, whereas silently dropping
-// the update is strictly worse.
+// reduce miss and re-queues its contributors. On a Redis error we fail closed
+// and return the error instead of running unlocked, so a transient Redis
+// outage defers the update rather than risking a lost read-modify-write.
 func (s *wikiIngestService) withSlugLock(ctx context.Context, kbID, slug string, fn func() error) (bool, error) {
 	if s.redisClient == nil {
 		return true, fn()
 	}
 	key := wikiSlugLockPrefix + kbID + ":" + slug
+	token := uuid.NewString()
 	deadline := time.Now().Add(wikiSlugLockWait)
 	for {
-		ok, rerr := s.redisClient.SetNX(ctx, key, "1", wikiSlugLockTTL).Result()
+		ok, rerr := s.redisClient.SetNX(ctx, key, token, wikiSlugLockTTL).Result()
 		if rerr != nil {
-			logger.Warnf(ctx, "wiki reduce: slug lock SetNX failed for %s: %v (running unlocked)", slug, rerr)
-			return true, fn()
+			logger.Warnf(ctx, "wiki reduce: slug lock SetNX failed for %s: %v (deferring update)", slug, rerr)
+			return false, rerr
 		}
 		if ok {
 			break
@@ -1012,9 +1013,25 @@ func (s *wikiIngestService) withSlugLock(ctx context.Context, kbID, slug string,
 		case <-time.After(wikiSlugLockPoll):
 		}
 	}
-	defer s.redisClient.Del(context.Background(), key)
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), wikiSlugLockReleaseTimeout)
+		defer cancel()
+		if err := wikiSlugUnlockScript.Run(unlockCtx, s.redisClient, []string{key}, token).Err(); err != nil {
+			logger.Warnf(ctx, "wiki reduce: slug lock release failed for %s: %v", slug, err)
+		}
+	}()
 	return true, fn()
 }
+
+// wikiSlugUnlockScript releases a slug lock only if the caller still owns the
+// token written at acquisition time, so an expired lock cannot delete a new
+// owner's lock.
+var wikiSlugUnlockScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
 
 // wikiInflightReserveScript atomically enforces the per-KB in-flight cap.
 // It purges expired slots (crash recovery), counts live slots, and adds the

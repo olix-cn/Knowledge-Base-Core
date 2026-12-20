@@ -173,6 +173,16 @@ func (p *HTTPDocumentReader) IsConnected() bool {
 	return p.baseURL != ""
 }
 
+// Ready probes the remote HTTP docreader instead of trusting the cached URL.
+func (p *HTTPDocumentReader) Ready(ctx context.Context) bool {
+	base := p.base()
+	if base == "" {
+		return false
+	}
+	_, err := p.listEnginesAt(ctx, base, nil)
+	return err == nil
+}
+
 func (p *HTTPDocumentReader) Close() error { return nil }
 
 type httpListEnginesRequest struct {
