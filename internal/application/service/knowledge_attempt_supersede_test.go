@@ -209,16 +209,6 @@ func TestProcessChunksSkipsSupersededAttemptBeforeTouchingChunks(t *testing.T) {
 	assert.Empty(t, repo.updates)
 }
 
-type chunkWriteCountingRepo struct {
-	parentChildChunkService
-	deletes int
-}
-
-func (r *chunkWriteCountingRepo) DeleteChunksByKnowledgeID(context.Context, uint64, string) error {
-	r.deletes++
-	return nil
-}
-
 func newIndexingHarness(
 	knowledge *types.Knowledge, task interfaces.TaskEnqueuer, tracker SpanTracker,
 ) (*knowledgeService, *embedFailureKnowledgeRepo, *types.KnowledgeBase, context.Context) {
@@ -232,7 +222,7 @@ func newIndexingHarness(
 	}
 	svc := &knowledgeService{
 		repo:           repo,
-		chunkRepo:      &chunkWriteCountingRepo{},
+		chunkRepo:      &indexRetryChunkRepo{},
 		modelService:   parentChildModelService{embedder: parentChildEmbedder{}},
 		retrieveEngine: parentChildRetrieveRegistry{engine: &parentChildRetrieveEngine{}},
 		tenantRepo:     parentChildTenantRepo{},
@@ -253,12 +243,19 @@ func TestProcessChunksSkipsCompletionWhenSupersededWhileIndexing(t *testing.T) {
 	enqueuer := &slotReleaseEnqueuer{}
 	// Current at the entry guard, superseded by the completion guard.
 	svc, repo, kb, ctx := newIndexingHarness(processingKnowledge(), enqueuer, newAttemptTracker(1, 2))
+	engine := &chunkIndexWindowEngine{}
+	svc.retrieveEngine = parentChildRetrieveRegistry{engine: engine}
 
 	err := svc.processChunks(withAttempt(ctx, 1), kb, repo.knowledge,
 		[]types.ParsedChunk{{Content: "body", Seq: 0, Start: 0, End: 4, ParentIndex: -1}})
 
 	require.NoError(t, err)
-	assert.Equal(t, 1, svc.chunkRepo.(*chunkWriteCountingRepo).deletes, "the run passed the entry guard")
+	rows := svc.chunkRepo.(*indexRetryChunkRepo)
+	require.Len(t, engine.indexed, 1)
+	assert.Equal(t, 1, rows.deletes, "only the initial cleanup may delete by document ID")
+	assert.Equal(t, 1, engine.indexDeletes)
+	assert.Equal(t, []string{engine.indexed[0].ChunkID}, rows.removed)
+	assert.Equal(t, rows.removed, engine.removed)
 	assert.Empty(t, repo.updates, "the superseded run must not save its final state")
 	assert.Zero(t, enqueuer.postProcess)
 }

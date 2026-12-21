@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/hibiken/asynq"
@@ -30,7 +31,7 @@ func collectImageURLs(ctx context.Context, imageInfos []string) []string {
 			continue
 		}
 		for _, img := range images {
-			if img.URL != "" {
+			if img != nil && img.URL != "" {
 				if _, exists := seen[img.URL]; !exists {
 					seen[img.URL] = struct{}{}
 					urls = append(urls, img.URL)
@@ -41,53 +42,89 @@ func collectImageURLs(ctx context.Context, imageInfos []string) []string {
 	return urls
 }
 
-// mergeKnowledgeReleaseURLs unions ImageInfo URLs with derived catalog
-// bindings for the knowledge entries being removed. Parsed documents often
-// embed resource:// handles only in markdown; multimodal ImageInfo is empty
-// until (or unless) those tasks finish, so attachment/extracted-image rows
-// are the complete claim set. Source files stay out of this list: reparse
-// and manual cleanup must keep the original document, and knowledge delete
-// already removes FilePath separately.
-//
-// Only call this from a path that is removing the knowledge for good
-// (executeKnowledgeDelete, ProcessKBDelete). Cleanup that runs before a
-// re-index must keep collecting ImageInfo alone: the knowledge survives it,
-// and DeleteFile marks the object deleted, so the re-claim that follows could
-// not resolve the handles it dropped.
-func mergeKnowledgeReleaseURLs(
-	ctx context.Context,
-	catalog interfaces.ResourceCatalog,
-	knowledgeIDs []string,
-	imageURLs []string,
-) []string {
-	seen := make(map[string]struct{}, len(imageURLs))
-	out := make([]string, 0, len(imageURLs))
-	add := func(url string) {
-		url = strings.TrimSpace(url)
-		if url == "" {
-			return
+// Only for permanent deletion: a pending replacement and markdown-only
+// attachments may be bound to a document without appearing in its chunks.
+// Keep previously checkpointed paths even after their bindings are released.
+func collectKnowledgeFiles(
+	ctx context.Context, catalog interfaces.ResourceCatalog, documents []*types.Knowledge,
+	infos []interfaces.ChunkImageInfo, files map[string][]string,
+) (bool, error) {
+	images := make(map[string][]string)
+	for _, info := range infos {
+		images[info.KnowledgeID] = append(images[info.KnowledgeID], info.ImageInfo)
+	}
+	changed := false
+	for _, doc := range documents {
+		paths := append(files[doc.ID], collectImageURLs(ctx, images[doc.ID])...)
+		paths, err := includeBoundFiles(ctx, catalog, doc.ID, append(paths, doc.FilePath))
+		if err != nil {
+			return false, err
 		}
-		if _, exists := seen[url]; exists {
-			return
+		if len(paths) > len(files[doc.ID]) {
+			files[doc.ID] = paths
+			changed = true
 		}
-		seen[url] = struct{}{}
-		out = append(out, url)
 	}
-	for _, url := range imageURLs {
-		add(url)
+	return changed, nil
+}
+
+func includeBoundFiles(ctx context.Context, catalog interfaces.ResourceCatalog, id string, paths []string) ([]string, error) {
+	if catalog != nil {
+		refs, err := catalog.ListKnowledgeFiles(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, refs...)
 	}
-	if catalog == nil || len(knowledgeIDs) == 0 {
-		return out
+	return uniqueNonEmptyStrings(paths), nil
+}
+
+type kbFileStore struct{ backendID, provider string }
+
+// Storage resolution opens a client and checks the bucket. Reuse clients
+// within one tenant's deletion attempt, including files from other KBs.
+type knowledgeFileCleanup struct {
+	tenantID uint64
+	catalog  interfaces.ResourceCatalog
+	tenants  interfaces.TenantRepository
+	resolver interfaces.StorageBackendResolver
+	stores   map[kbFileStore]interfaces.FileService
+}
+
+func (c *knowledgeFileCleanup) remove(ctx context.Context, files interfaces.FileService, id, path string) error {
+	owner := knowledgeResourceOwners(c.catalog, id)
+	resource, deletable, err := owner.releaseFile(ctx, c.tenantID, path)
+	if err != nil || !deletable {
+		return err
 	}
-	refs, err := catalog.ListReferencesByOwner(ctx, types.ResourceOwnerKnowledge, knowledgeIDs...)
-	if err != nil {
-		logger.Warnf(ctx, "Failed to list knowledge resource bindings for release: %v", err)
-		return out
+	backendID, _, _ := types.ParseStorageBackendPath(path)
+	provider := types.ParseProviderScheme(path)
+	if resource != nil {
+		backendID, provider = resource.StorageBackendID, resource.Provider
 	}
-	for _, ref := range refs {
-		add(ref)
+	if c.resolver != nil && (backendID != "" || provider != "") {
+		key := kbFileStore{backendID, provider}
+		files = c.stores[key]
+		if files == nil {
+			tenant, err := c.tenants.GetTenantByID(ctx, c.tenantID)
+			if err != nil {
+				return err
+			}
+			files, _, err = c.resolver.ResolveFileService(ctx, tenant, backendID, provider)
+			if err != nil {
+				return err
+			}
+			if c.stores == nil {
+				c.stores = make(map[kbFileStore]interfaces.FileService)
+			}
+			c.stores[key] = files
+		}
 	}
-	return out
+	err = files.DeleteFile(ctx, path)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errResourceNotFound) {
+		return nil
+	}
+	return err
 }
 
 // knowledgeResourceOwners builds the releaser for a set of knowledge entries
@@ -114,6 +151,28 @@ type resourceReleaser struct {
 	ownerIDs  []string
 }
 
+// Check ownership before changing bindings. Retries may encounter a resource
+// already removed by a previous attempt or by its last remaining owner.
+func (r *resourceReleaser) releaseFile(
+	ctx context.Context, tenantID uint64, path string,
+) (*types.StoredResource, bool, error) {
+	if _, registered := types.ParseResourcePath(path); !registered || r == nil {
+		return nil, true, nil
+	}
+	resource, err := r.catalog.Resolve(ctx, path)
+	if errors.Is(err, errResourceNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if resource == nil || resource.TenantID != tenantID {
+		return nil, false, ErrInvalidTenantID
+	}
+	deletable, err := r.deletable(ctx, path)
+	return resource, deletable, err
+}
+
 // deletable drops this releaser's claims on ref and reports whether the bytes
 // are now unreferenced.
 //
@@ -121,17 +180,15 @@ type resourceReleaser struct {
 // orphaned blob that a later delete can still reclaim; the cost of guessing
 // wrong the other way is an image vanishing from a conversation or document
 // that nobody deleted.
-func (r *resourceReleaser) deletable(ctx context.Context, ref string) bool {
+func (r *resourceReleaser) deletable(ctx context.Context, ref string) (bool, error) {
 	if r == nil || r.catalog == nil {
-		return true
+		return true, nil
 	}
 	remaining := int64(-1)
 	for _, ownerID := range r.ownerIDs {
 		count, err := r.catalog.Release(ctx, ref, r.ownerType, ownerID)
 		if err != nil {
-			logger.Warnf(ctx, "Failed to release resource %s from %s %s: %v",
-				ref, r.ownerType, ownerID, err)
-			return false
+			return false, fmt.Errorf("release resource %s from %s %s: %w", ref, r.ownerType, ownerID, err)
 		}
 		if count >= 0 {
 			remaining = count
@@ -139,7 +196,7 @@ func (r *resourceReleaser) deletable(ctx context.Context, ref string) bool {
 	}
 	// -1 means the reference is not a catalog handle: no claims to account
 	// for, so fall back to deleting it as before.
-	return remaining <= 0
+	return remaining <= 0, nil
 }
 
 // deleteExtractedImages deletes all extracted image files from storage.
@@ -158,7 +215,12 @@ func deleteExtractedImages(
 	}
 	logger.Infof(ctx, "Deleting %d extracted images", len(imageURLs))
 	for _, url := range imageURLs {
-		if !releaser.deletable(ctx, url) {
+		deletable, err := releaser.deletable(ctx, url)
+		if err != nil {
+			logger.Warnf(ctx, "Failed to release extracted image: %v", err)
+			continue
+		}
+		if !deletable {
 			logger.Infof(ctx, "Keeping extracted image %s: another owner may still reference it", url)
 			continue
 		}
@@ -479,7 +541,7 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		return nil
 	}
 	ctx, ids, knowledgeList := plan.ctx, plan.ids, plan.knowledge
-	knowledgeBases, kbFileServices := plan.kbs, plan.files
+	knowledgeBases := plan.kbs
 	tenantInfo, _ := types.TenantInfoFromContext(ctx)
 
 	// Mark all as deleting first to prevent async task conflicts.
@@ -509,26 +571,9 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		s.dequeueKnowledgeTasks(ctx, kid)
 	}
 
-	chunkImageInfos := plan.imageInfo
-	knowledgeToKB := make(map[string]string)
-	for _, k := range knowledgeList {
-		knowledgeToKB[k.ID] = k.KnowledgeBaseID
-	}
-	kbImageInfos := make(map[string][]string) // kbID → []imageInfo JSON
-	for _, ci := range chunkImageInfos {
-		kbID := knowledgeToKB[ci.KnowledgeID]
-		kbImageInfos[kbID] = append(kbImageInfos[kbID], ci.ImageInfo)
-	}
-	kbImageURLs := make(map[string][]string) // kbID → []imageURL (deduplicated)
-	for kbID, infos := range kbImageInfos {
-		kbImageURLs[kbID] = collectImageURLs(ctx, infos)
-	}
-	kbKnowledgeIDs := make(map[string][]string) // kbID → knowledge IDs releasing their claims
-	for _, k := range knowledgeList {
-		kbKnowledgeIDs[k.KnowledgeBaseID] = append(kbKnowledgeIDs[k.KnowledgeBaseID], k.ID)
-	}
-	for kbID, ids := range kbKnowledgeIDs {
-		kbImageURLs[kbID] = mergeKnowledgeReleaseURLs(ctx, s.resourceCatalog, ids, kbImageURLs[kbID])
+	files := make(map[string][]string)
+	if _, err := collectKnowledgeFiles(ctx, s.resourceCatalog, knowledgeList, plan.imageInfo, files); err != nil {
+		return fmt.Errorf("collect document files: %w", err)
 	}
 
 	wg := errgroup.Group{}
@@ -596,41 +641,15 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 			logger.Warnf(ctx, "Failed to delete tag relations for knowledge %s: %v", knowledgeID, err)
 		}
 	}
-	// 6. Delete the knowledge rows FIRST, then drop their physical files. See
-	// Deferring file removal until the rows are
-	// gone avoids "file missing but row present" zombies that break reparse /
-	// re-delete when an earlier cleanup step failed (issue #2192). A failure below
-	// only orphans storage.
-	if err := s.repo.DeleteKnowledgeList(ctx, tenantInfo.ID, ids); err != nil {
+	// Keep files available until the row deletion commits, so an earlier
+	// cleanup failure cannot leave a live document without its source.
+	if err := s.repo.DeleteKnowledgeList(ctx, tenantInfo.ID, ids, files); err != nil {
 		return err
 	}
 
-	storageAdjust := int64(0)
-	for _, knowledge := range knowledgeList {
-		if knowledge.FilePath != "" {
-			fSvc := kbFileServices[knowledge.KnowledgeBaseID]
-			if err := fSvc.DeleteFile(ctx, knowledge.FilePath); err != nil {
-				logger.GetLogger(ctx).WithField("error", err).Errorf("DeleteKnowledge delete file failed")
-			}
-		}
-		storageAdjust -= knowledge.StorageSize
-	}
-	// Delete extracted images per KB
-	for kbID, urls := range kbImageURLs {
-		fSvc := kbFileServices[kbID]
-		if fSvc == nil {
-			logger.Warnf(ctx, "No file service for KB %s, skipping %d image deletions", kbID, len(urls))
-			continue
-		}
-		deleteExtractedImages(ctx, fSvc, knowledgeResourceOwners(s.resourceCatalog, kbKnowledgeIDs[kbID]...), urls)
-	}
-	// TenantInfo can be shared by concurrent cleanup branches; update only storage accounting in the repository.
-	if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, storageAdjust); err != nil {
-		logger.GetLogger(ctx).WithField("error", err).Errorf("DeleteKnowledge update tenant storage used failed")
-	}
 	byKB := make(map[string][]*types.Knowledge)
-	for i := range knowledgeList {
-		knowledge := knowledgeList[i]
+	for _, knowledge := range knowledgeList {
+		s.drainDocumentCleanup(ctx, knowledge)
 		byKB[knowledge.KnowledgeBaseID] = append(byKB[knowledge.KnowledgeBaseID], knowledge)
 	}
 	for kbID, knowledges := range byKB {
@@ -714,7 +733,7 @@ func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowle
 	// and Bind resolves through a state=active lookup, so the handle could never
 	// be re-bound. Unioning in catalog bindings here would therefore delete
 	// markdown-only images that the new body still references. The paths that
-	// actually remove a knowledge entry do union -- see mergeKnowledgeReleaseURLs.
+	// actually remove a knowledge entry do union -- see collectKnowledgeFiles.
 	imageURLs := collectImageURLs(ctx, imageInfoStrs)
 
 	if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {

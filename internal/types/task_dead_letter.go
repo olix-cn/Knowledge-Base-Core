@@ -67,4 +67,6 @@ const (
 	TaskScopeKnowledge     = "knowledge"
 	TaskScopeTenant        = "tenant"
 	TaskScopeUnknown       = "unknown"
+	// Deletion work must survive the purge of the active KB's pending tasks.
+	TaskScopeDeletedKB = "deleted_knowledge_base"
 )

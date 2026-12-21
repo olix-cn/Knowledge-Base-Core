@@ -128,7 +128,9 @@ func TestEditImageEvidenceSurvivesConcurrentParentWrite(t *testing.T) {
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
 			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-			require.NoError(t, db.AutoMigrate(&types.Chunk{}, &types.ChunkRevision{}))
+			require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.Knowledge{}, &types.Chunk{}, &types.ChunkRevision{}))
+			require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 1}).Error)
+			require.NoError(t, db.Create(&types.Knowledge{ID: "knowledge", KnowledgeBaseID: "kb", TenantID: 1}).Error)
 			r := repository.NewChunkRepository(db)
 			ctx := context.WithValue(context.Background(), types.TenantIDContextKey, uint64(1))
 			ctx = context.WithValue(ctx, types.TenantInfoContextKey, &types.Tenant{

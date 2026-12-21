@@ -25,6 +25,34 @@ type retirementStore interface {
 	RetirementStore() *repository.SourceOperations
 }
 
+// A parse can finish uploading after the KB worker has taken its last file
+// snapshot. Check the owner after binding: a later KB deletion will see the
+// bindings, an earlier one needs independent, retryable cleanup.
+func (s *knowledgeService) retireLateBindings(ctx context.Context, tenantID uint64, knowledgeID string, refs []string) {
+	store, ok := s.repo.(retirementStore)
+	if !ok || len(refs) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	ops := store.RetirementStore()
+	var kbID string
+	err := ops.DB.WithContext(ctx).Table("knowledges AS k").Select("k.knowledge_base_id").
+		Joins("JOIN knowledge_bases AS kb ON kb.id = k.knowledge_base_id AND kb.tenant_id = k.tenant_id").
+		Where("k.tenant_id = ? AND k.id = ?", tenantID, knowledgeID).
+		Where("k.deleted_at IS NOT NULL OR kb.deleted_at IS NOT NULL").Scan(&kbID).Error
+	if err != nil {
+		logger.Warnf(ctx, "Check resource owner %s after binding: %v", knowledgeID, err)
+		return
+	}
+	if kbID == "" {
+		return
+	}
+	if err := ops.RetireFiles(ctx, tenantID, kbID, knowledgeID, uniqueNonEmptyStrings(refs)); err != nil {
+		logger.Errorf(ctx, "Queue late resource cleanup for knowledge %s: %v", knowledgeID, err)
+	}
+}
+
 // PruneSourceOperations removes idempotency receipts past their retention.
 func PruneSourceOperations(ctx context.Context, store *repository.SourceOperations) {
 	if store == nil {
@@ -80,6 +108,7 @@ func (s *knowledgeService) drainRetired(ctx context.Context, store *repository.S
 		}
 		call, cancel := context.WithTimeout(ctx, 20*time.Second)
 		started := time.Now()
+		job.Attempts = attempt
 		err := s.removeRetired(call, store, job)
 		types.ObserveStage("source_cleanup", started, err != nil)
 		cancel()
@@ -110,16 +139,47 @@ func (s *knowledgeService) removeRetired(ctx context.Context, store *repository.
 		return err
 	}
 	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
-	kb, err := s.kbService.GetKnowledgeBaseByID(ctx, job.KBID)
-	if err != nil {
+	// Retired versions outlive the KB. Read its storage bindings for cleanup
+	// only, retaining the tenant fence even when the KB is soft-deleted.
+	db := store.DB.WithContext(ctx)
+	var kb types.KnowledgeBase
+	if err := db.Unscoped().Where("tenant_id = ? AND id = ?", job.TenantID, job.KBID).First(&kb).Error; err != nil {
 		return err
 	}
-	if kb == nil || kb.TenantID != job.TenantID {
-		return errors.New("cannot verify knowledge base")
-	}
+	kb.EnsureDefaults()
 	var refs int64
-	db := store.DB.WithContext(ctx)
 	switch job.Kind {
+	case "document_files":
+		var snapshot []string
+		if err := json.Unmarshal([]byte(job.Resource), &snapshot); err != nil {
+			return err
+		}
+		// A parser may have bound more images between the original scan and
+		// the soft delete. Bindings after this point have their own cleanup.
+		paths, err := includeBoundFiles(ctx, s.resourceCatalog, job.KnowledgeID, snapshot)
+		if err != nil {
+			return err
+		}
+		if len(paths) > len(snapshot) {
+			data, err := json.Marshal(paths)
+			if err != nil {
+				return err
+			}
+			res := db.Model(&job).Where("attempts = ?", job.Attempts).Update("resource", string(data))
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return errors.New("document cleanup claim lost")
+			}
+		}
+		cleanup := knowledgeFileCleanup{tenantID: job.TenantID, catalog: s.resourceCatalog, tenants: s.tenantRepo, resolver: s.storageResolver}
+		for _, path := range paths {
+			if err := cleanup.remove(ctx, s.fileSvc, job.KnowledgeID, path); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "file":
 		if err := db.Model(&types.Knowledge{}).Where("file_path = ?", job.Resource).Count(&refs).Error; err != nil {
 			return err
@@ -127,8 +187,13 @@ func (s *knowledgeService) removeRetired(ctx context.Context, store *repository.
 		if refs != 0 {
 			return errors.New("source still in use")
 		}
-		err = s.resolveFileServiceForPath(ctx, kb, job.Resource).DeleteFile(ctx, job.Resource)
-		if errors.Is(err, os.ErrNotExist) {
+		owner := knowledgeResourceOwners(s.resourceCatalog, job.KnowledgeID)
+		_, deletable, err := owner.releaseFile(ctx, job.TenantID, job.Resource)
+		if err != nil || !deletable {
+			return err
+		}
+		err = s.resolveFileServiceForPath(ctx, &kb, job.Resource).DeleteFile(ctx, job.Resource)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errResourceNotFound) {
 			return nil
 		}
 		return err

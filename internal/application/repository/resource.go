@@ -101,13 +101,43 @@ func (r *resourceRepository) GetActiveByContentHash(
 	return &resource, err
 }
 
-func (r *resourceRepository) MarkDeleted(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Model(&types.StoredResource{}).Where("id = ?", id).
-		Updates(map[string]interface{}{"state": types.ResourceStateDeleted, "deleted_at": time.Now()}).Error
+func (r *resourceRepository) DeleteIfUnbound(ctx context.Context, handle string, remove func(string) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var resource types.StoredResource
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("handle = ? AND state = ?", handle, types.ResourceStateActive).Take(&resource).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var owners int64
+		if err := tx.Model(&types.ResourceBinding{}).Where("resource_id = ?", resource.ID).
+			Count(&owners).Error; err != nil || owners != 0 {
+			return err
+		}
+		// Acquire the write lock before touching the bytes, including on SQLite.
+		// A failed storage operation rolls back the marker so cleanup can retry.
+		if err := tx.Model(&resource).Updates(map[string]any{
+			"state": types.ResourceStateDeleted, "deleted_at": time.Now(),
+		}).Error; err != nil {
+			return err
+		}
+		return remove(resource.PhysicalPath)
+	})
 }
 
 func (r *resourceRepository) CreateBinding(ctx context.Context, binding *types.ResourceBinding) error {
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(binding).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var resource types.StoredResource
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+			Where("id = ? AND tenant_id = ? AND state = ?", binding.ResourceID, binding.TenantID, types.ResourceStateActive).
+			Take(&resource).Error; err != nil {
+			return err
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(binding).Error
+	})
 }
 
 // DeleteBinding removes one owner's claim on a resource. Deleting a claim that

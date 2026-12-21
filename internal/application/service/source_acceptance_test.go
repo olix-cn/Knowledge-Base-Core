@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"knowledge-base-core/internal/application/repository"
+	"knowledge-base-core/internal/application/service/retriever"
 	"knowledge-base-core/internal/models/embedding"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
@@ -90,10 +92,14 @@ func TestFAQReplaceLastBatchFailureAndRetry(t *testing.T) {
 
 type transientFileStore struct {
 	interfaces.FileService
-	calls int
+	failPath string
+	calls    int
 }
 
 func (s *transientFileStore) DeleteFile(ctx context.Context, path string) error {
+	if s.failPath != "" && path != s.failPath {
+		return s.FileService.DeleteFile(ctx, path)
+	}
 	s.calls++
 	if s.calls == 1 {
 		return errors.New("storage offline")
@@ -160,6 +166,78 @@ func TestRetirementRetriesOnlyUnreferencedFiles(t *testing.T) {
 	require.Equal(t, 2, files.calls)
 	require.False(t, resourceReadable(ctx, h.fileSvc, old))
 	require.True(t, resourceReadable(ctx, h.fileSvc, k.FilePath))
+}
+
+func TestFailedVectorRemovalRetriesOnlyUnreferencedFailedBatch(t *testing.T) {
+	h := newReparseE2EHarness(t)
+	ctx := h.writeCtx()
+	doc, _ := h.ingestPDF("retry-vectors", "active.pdf", "active body", "summary")
+	var chunk types.Chunk
+	require.NoError(t, h.db.Where("knowledge_id = ?", doc.ID).First(&chunk).Error)
+	require.Contains(t, h.index.points, chunk.ID)
+	engine, err := retriever.CreateRetrieveEngineForKB(ctx, h.svc.retrieveEngine, nil, doc.TenantID, nil)
+	require.NoError(t, err)
+	ids := make([]string, 1000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("retired-%d", i)
+	}
+	h.index.failDeleteID = chunk.ID
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	h.svc.removeVersionVectors(cancelled, engine, h.models.models["embed-4d"], h.kb, doc.ID, append(ids, chunk.ID))
+	var jobs []repository.SourceCleanup
+	require.NoError(t, h.db.Find(&jobs).Error)
+	require.Len(t, jobs, 1)
+	job := jobs[0]
+	require.Equal(t, "vectors", job.Kind)
+	require.Equal(t, "embed-4d", job.ModelID)
+	require.JSONEq(t, fmt.Sprintf(`[%q]`, chunk.ID), job.Resource)
+
+	// A retry must keep the live chunk and use the original dimension even
+	// if the KB is reconfigured before the chunk is retired.
+	h.index.failDeleteID = ""
+	require.NoError(t, h.db.Model(h.kb).Update("embedding_model_id", "embed-8d").Error)
+	store := repository.NewSourceOperations(h.db)
+	h.svc.drainRetired(ctx, store, doc)
+	require.Contains(t, h.index.points, chunk.ID)
+	require.NoError(t, h.db.First(&job).Error)
+	require.Equal(t, 1, job.Attempts)
+	require.NoError(t, h.svc.chunkRepo.DeleteChunks(ctx, doc.TenantID, []string{chunk.ID}))
+	require.NoError(t, h.db.Model(&job).Update("retry_at", time.Now().UTC().Add(-time.Minute)).Error)
+	h.svc.drainRetired(ctx, store, nil)
+	require.NotContains(t, h.index.points, chunk.ID)
+	require.NoError(t, h.db.Find(&jobs).Error)
+	require.Empty(t, jobs)
+}
+
+func TestRetirementAfterKBDeletionKeepsTenantScope(t *testing.T) {
+	h := newReparseE2EHarness(t)
+	ctx := h.writeCtx()
+	doc, _ := h.ingestPDF("retired-doc", "retired.pdf", "# old body", "summary")
+	var ids []string
+	require.NoError(t, h.db.Model(&types.Chunk{}).Where("knowledge_id = ?", doc.ID).Pluck("id", &ids).Error)
+	require.NotEmpty(t, ids)
+	require.NotEmpty(t, h.index.points)
+	require.NoError(t, h.db.Delete(h.kb).Error)
+	require.NoError(t, h.svc.chunkRepo.DeleteChunksByKnowledgeID(ctx, doc.TenantID, doc.ID))
+	require.NoError(t, h.svc.repo.DeleteKnowledge(ctx, doc.TenantID, doc.ID))
+	store := repository.NewSourceOperations(h.db)
+	job := repository.SourceCleanup{
+		TenantID: doc.TenantID, KBID: h.kb.ID, KnowledgeID: doc.ID, Kind: "file", Resource: doc.FilePath,
+	}
+	other := &types.Tenant{ID: doc.TenantID + 1, Name: "other"}
+	require.NoError(t, h.db.Create(other).Error)
+	job.TenantID = other.ID
+	require.Error(t, h.svc.removeRetired(ctx, store, job))
+	require.True(t, resourceReadable(ctx, h.fileSvc, doc.FilePath))
+	job.TenantID = doc.TenantID
+	require.NoError(t, h.svc.removeRetired(ctx, store, job))
+	require.False(t, resourceReadable(ctx, h.fileSvc, doc.FilePath))
+	data, err := json.Marshal(ids)
+	require.NoError(t, err)
+	job.Kind, job.Resource, job.ModelID = "vectors", string(data), doc.EmbeddingModelID
+	require.NoError(t, h.svc.removeRetired(ctx, store, job))
+	require.Empty(t, h.index.points)
 }
 
 type ambiguousPublish struct {

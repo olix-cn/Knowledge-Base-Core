@@ -38,8 +38,9 @@ import (
 // to retire the previous version's vectors.
 type reparseIndex struct {
 	interfaces.RetrieveEngineRepository
-	mu     sync.Mutex
-	points map[string]reparsePoint
+	mu           sync.Mutex
+	points       map[string]reparsePoint
+	failDeleteID string
 }
 
 type reparsePoint struct {
@@ -76,6 +77,9 @@ func (*reparseIndex) EstimateStorageSize(_ context.Context, rows []*types.IndexI
 func (r *reparseIndex) DeleteByChunkIDList(_ context.Context, ids []string, dimension int, _ string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.failDeleteID != "" && slices.Contains(ids, r.failDeleteID) {
+		return errors.New("vector store offline")
+	}
 	for key, point := range r.points {
 		if len(point.vector) == dimension && slices.Contains(ids, point.ChunkID) {
 			delete(r.points, key)

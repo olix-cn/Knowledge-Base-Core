@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -60,6 +61,12 @@ func beginReplacement(ctx context.Context, k *types.Knowledge, file *multipart.F
 		op.Status = "published"
 	}
 	created, err := store.Start(ctx, op)
+	if errors.Is(err, repository.ErrKnowledgeBaseNotFound) {
+		return nil, false, app.NewNotFoundError("Knowledge base not found")
+	}
+	if errors.Is(err, repository.ErrKnowledgeNotFound) {
+		return nil, false, app.NewNotFoundError("Knowledge not found")
+	}
 	if err != nil {
 		return nil, false, app.NewInternalServerError("Cannot reserve operation")
 	}

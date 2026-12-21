@@ -24,6 +24,16 @@ func setupChunkTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func addChunkParents(t *testing.T, db *gorm.DB, tenant uint64, kbID string, ids ...string) {
+	t.Helper()
+	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	require.NoError(t, db.Exec(knowledgesTestDDL).Error)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: kbID, TenantID: tenant}).Error)
+	for _, id := range ids {
+		require.NoError(t, db.Omit("custom_metadata").Create(&types.Knowledge{ID: id, TenantID: tenant, KnowledgeBaseID: kbID}).Error)
+	}
+}
+
 func makeChunk(kbID, knowledgeID string, chunkType string) *types.Chunk {
 	return &types.Chunk{
 		ID:              uuid.New().String(),
@@ -37,12 +47,13 @@ func makeChunk(kbID, knowledgeID string, chunkType string) *types.Chunk {
 }
 
 func TestCreateChunks_SQLite_SeqIDAutoAssigned(t *testing.T) {
+	kbID := uuid.New().String()
 	db := setupChunkTestDB(t)
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
-	kbID := uuid.New().String()
 	knowledgeID := uuid.New().String()
+	addChunkParents(t, db, 1, kbID, knowledgeID)
 
 	// Create a batch of 5 chunks
 	chunks := []*types.Chunk{
@@ -66,10 +77,30 @@ func TestCreateChunks_SQLite_SeqIDAutoAssigned(t *testing.T) {
 	}
 }
 
+func TestChunkWritesCannotRestoreDeletedData(t *testing.T) {
+	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb", "doc")
+	repo := NewChunkRepository(db)
+	ctx := t.Context()
+	chunk := makeChunk("kb", "doc", types.ChunkTypeText)
+	require.NoError(t, repo.CreateChunks(ctx, []*types.Chunk{chunk}))
+	require.NoError(t, repo.DeleteChunksByKnowledgeID(ctx, 1, "doc"))
+	require.ErrorIs(t, repo.UpdateChunk(ctx, chunk), ErrChunkNotFound)
+	require.ErrorIs(t, repo.SaveChunks(ctx, []*types.Chunk{chunk}), ErrChunkNotFound)
+	late := makeChunk("kb", "doc", types.ChunkTypeText)
+	require.NoError(t, db.Model(&types.Knowledge{}).Where("id = ?", "doc").Update("parse_status", types.ParseStatusDeleting).Error)
+	require.ErrorIs(t, repo.CreateChunks(ctx, []*types.Chunk{late}), ErrKnowledgeNotFound)
+	require.NoError(t, db.Where("id = ?", "doc").Delete(&types.Knowledge{}).Error)
+	require.ErrorIs(t, repo.CreateChunks(ctx, []*types.Chunk{late}), ErrKnowledgeNotFound)
+	require.NoError(t, db.Where("id = ?", "kb").Delete(&types.KnowledgeBase{}).Error)
+	require.ErrorIs(t, repo.CreateChunks(ctx, []*types.Chunk{late}), ErrKnowledgeBaseNotFound)
+}
+
 func TestCreateChunks_CleansContextHeaderBeforePersistence(t *testing.T) {
 	db := setupChunkTestDB(t)
 	repo := NewChunkRepository(db)
-	chunk := makeChunk(uuid.New().String(), uuid.New().String(), types.ChunkTypeText)
+	chunk := makeChunk("kb", uuid.New().String(), types.ChunkTypeText)
+	addChunkParents(t, db, 1, "kb", chunk.KnowledgeID)
 	chunk.ContextHeader = "# \x00投资评级说明\xff"
 
 	require.NoError(t, repo.CreateChunks(context.Background(), []*types.Chunk{chunk}))
@@ -86,12 +117,13 @@ func TestCreateChunks_CleansContextHeaderBeforePersistence(t *testing.T) {
 }
 
 func TestCreateChunks_SQLite_SeqIDContinuesFromExisting(t *testing.T) {
+	kbID := uuid.New().String()
 	db := setupChunkTestDB(t)
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
-	kbID := uuid.New().String()
 	knowledgeID := uuid.New().String()
+	addChunkParents(t, db, 1, kbID, knowledgeID)
 
 	// Create first batch
 	batch1 := []*types.Chunk{
@@ -118,14 +150,16 @@ func TestCreateChunks_SQLite_SeqIDContinuesFromExisting(t *testing.T) {
 }
 
 func TestCreateChunks_SQLite_SeqIDUniqueAcrossKBs(t *testing.T) {
+	kb1 := uuid.New().String()
+	kb2 := uuid.New().String()
 	db := setupChunkTestDB(t)
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
-	kb1 := uuid.New().String()
-	kb2 := uuid.New().String()
 	k1 := uuid.New().String()
 	k2 := uuid.New().String()
+	addChunkParents(t, db, 1, kb1, k1)
+	addChunkParents(t, db, 1, kb2, k2)
 
 	// Create chunks in two different knowledge bases
 	require.NoError(t, repo.CreateChunks(ctx, []*types.Chunk{
@@ -263,12 +297,13 @@ func TestPurgeSupersededChunksByKnowledgeIDDoesNotPurgeEarlierActiveChunk(t *tes
 }
 
 func TestCreateChunks_SQLite_SeqIDAfterSoftDelete(t *testing.T) {
+	kbID := uuid.New().String()
 	db := setupChunkTestDB(t)
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
-	kbID := uuid.New().String()
 	knowledgeID := uuid.New().String()
+	addChunkParents(t, db, 1, kbID, knowledgeID)
 
 	// Create first batch
 	batch1 := []*types.Chunk{
@@ -323,6 +358,7 @@ func TestUpdateChunk_SQLite_NoNOWError(t *testing.T) {
 
 func TestListPagedChunksByKnowledgeID_FiltersEnabledState(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-1", "faq-knowledge")
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
@@ -454,6 +490,7 @@ func makeSuggestedDocumentChunk(t *testing.T, kbID, knowledgeID, question string
 
 func TestListRecommendedFAQChunks_FiltersByTagWithoutWideningToParentKB(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-1", "faq-knowledge")
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
@@ -471,6 +508,9 @@ func TestListRecommendedFAQChunks_FiltersByTagWithoutWideningToParentKB(t *testi
 
 func TestListRecommendedFAQChunks_UnionsOnlyExplicitScopes(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-tag", "faq-tag")
+	addChunkParents(t, db, 1, "kb-explicit", "faq-explicit")
+	addChunkParents(t, db, 1, "kb-other", "faq-other")
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
@@ -488,6 +528,7 @@ func TestListRecommendedFAQChunks_UnionsOnlyExplicitScopes(t *testing.T) {
 
 func TestListRecentDocumentChunksWithQuestions_KnowledgeScopeDoesNotIncludeSiblingDocuments(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-1", "doc-selected", "doc-sibling")
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
@@ -503,6 +544,8 @@ func TestListRecentDocumentChunksWithQuestions_KnowledgeScopeDoesNotIncludeSibli
 
 func TestListRecentDocumentChunksWithQuestions_UnionsExplicitKBAndKnowledge(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-explicit", "doc-1")
+	addChunkParents(t, db, 1, "kb-other", "doc-selected", "doc-other")
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
@@ -521,6 +564,7 @@ func TestListRecentDocumentChunksWithQuestions_UnionsExplicitKBAndKnowledge(t *t
 
 func TestCreateChunks_LeavesSourceContentEmpty(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-src", "k-src")
 	repo := NewChunkRepository(db)
 
 	chunk := makeChunk("kb-src", "k-src", types.ChunkTypeText)
@@ -535,6 +579,7 @@ func TestCreateChunks_LeavesSourceContentEmpty(t *testing.T) {
 
 func TestUpdateChunks_UpdatesOnlyDocumentedColumns(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-upd", "k-upd")
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
@@ -590,6 +635,7 @@ func TestUpdateChunks_UpdatesOnlyDocumentedColumns(t *testing.T) {
 
 func TestUpdateChunks_CleansInvalidUTF8(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-utf8", "k-utf8")
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
@@ -606,11 +652,13 @@ func TestUpdateChunks_CleansInvalidUTF8(t *testing.T) {
 
 func TestUpdateChunkFieldsByIDs_ScopesByTenantAndSetsUpdatedAt(t *testing.T) {
 	db := setupChunkTestDB(t)
+	addChunkParents(t, db, 1, "kb-fields", "k-fields")
+	addChunkParents(t, db, 2, "other-kb", "other-doc")
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 
 	mine := makeChunk("kb-fields", "k-fields", types.ChunkTypeFAQ)
-	other := makeChunk("kb-fields", "k-fields", types.ChunkTypeFAQ)
+	other := makeChunk("other-kb", "other-doc", types.ChunkTypeFAQ)
 	other.TenantID = 2
 	require.NoError(t, repo.CreateChunks(ctx, []*types.Chunk{mine, other}))
 
@@ -639,6 +687,7 @@ func TestCreateChunks_PreservesExplicitEnabledState(t *testing.T) {
 	for _, count := range []int{2, createChunksBatchSize + 2} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			db := setupChunkTestDB(t)
+			addChunkParents(t, db, 1, "kb-enabled", "faq-enabled")
 			repo := NewChunkRepository(db)
 			chunks := make([]*types.Chunk, count)
 			for i := range chunks {

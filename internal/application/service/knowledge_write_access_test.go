@@ -106,9 +106,10 @@ func newFAQWriteFixture(t *testing.T) *faqWriteFixture {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&types.Knowledge{}, &types.Chunk{}, &types.KnowledgeTag{}))
+	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.Knowledge{}, &types.Chunk{}, &types.KnowledgeTag{}))
 	store := "write-store"
 	kb := &types.KnowledgeBase{ID: "kb", TenantID: 7, Type: types.KnowledgeBaseTypeFAQ, VectorStoreID: &store}
+	require.NoError(t, db.Create(kb).Error)
 	lookup := &writeKBLookup{kb: kb}
 	chunks := &writeChunkSpy{ChunkRepository: repository.NewChunkRepository(db)}
 	deletes := &writeChunkDeleter{}

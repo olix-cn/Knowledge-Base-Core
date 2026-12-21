@@ -125,6 +125,9 @@ func (h *HousekeepingService) Start(ctx context.Context) error {
 	if h.started {
 		return nil
 	}
+	// Handlers are registered before Start. Lite mode loses all in-memory
+	// triggers on restart, including those for an already deleted KB.
+	h.rearmKBDeletes(ctx)
 	if !housekeepingEnabled() {
 		logger.Infof(ctx, "[Housekeeping] disabled via KB_CORE_HOUSEKEEPING_ENABLED=false")
 		return nil
@@ -166,6 +169,7 @@ func (h *HousekeepingService) StopWithin(timeout time.Duration) {
 // runSweep is exported on the type for testability — tests can drive a
 // single sweep without waiting for the cron tick.
 func (h *HousekeepingService) runSweep(ctx context.Context) {
+	h.rearmKBDeletes(ctx)
 	if h.RetireSources != nil {
 		h.RetireSources(ctx)
 	}
@@ -361,6 +365,28 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 	}
 	// Sweep D: terminal rows still carrying open spans.
 	h.reapTerminalSpans(ctx)
+}
+
+func (h *HousekeepingService) rearmKBDeletes(ctx context.Context) {
+	if h.task == nil {
+		return
+	}
+	var pending []types.TaskPendingOp
+	err := h.db.WithContext(ctx).Select("tenant_id", "scope_id").
+		Where("task_type = ? AND scope = ?", types.TypeKBDelete, types.TaskScopeDeletedKB).
+		Where("op <> ?", kbDeleteBlockedOp).
+		Where("claimed_at IS NULL OR claimed_at < ?", time.Now().Add(-kbDeleteClaimTTL)).
+		Find(&pending).Error
+	if err != nil {
+		logger.Warnf(ctx, "[Housekeeping] pending KB deletion scan failed: %v", err)
+		return
+	}
+	for _, op := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		enqueueKBDelete(ctx, h.task, op.TenantID, op.ScopeID)
+	}
 }
 
 // wikiHoldLimit bounds how long a durable Wiki ingest op keeps its row out of

@@ -199,10 +199,7 @@ func (s *knowledgeService) CreateKnowledgeFromFile(ctx context.Context,
 	logger.Info(ctx, "Saving knowledge record to database")
 	if err := s.repo.CreateKnowledge(ctx, knowledge); err != nil {
 		logger.Errorf(ctx, "Failed to create knowledge record, ID: %s, error: %v", knowledge.ID, err)
-		if deleteErr := fileSvc.DeleteFile(context.WithoutCancel(ctx), filePath); deleteErr != nil {
-			logger.Errorf(ctx, "Failed to delete saved file after knowledge creation failed, path: %s, error: %v",
-				filePath, deleteErr)
-		}
+		s.discardUnpublishedSource(ctx, fileSvc, knowledge, filePath)
 		return nil, err
 	}
 	// Set tag relations
@@ -1205,6 +1202,7 @@ func (s *knowledgeService) bindContentResources(
 	if s.resourceCatalog == nil || knowledgeID == "" {
 		return
 	}
+	var bound []string
 	for _, ref := range types.ScanResourceReferences(content) {
 		resource, err := s.resourceCatalog.Resolve(ctx, ref)
 		if err != nil || resource == nil {
@@ -1219,8 +1217,11 @@ func (s *knowledgeService) bindContentResources(
 			ctx, ref, types.ResourceOwnerKnowledge, knowledgeID, types.ResourceRelationAttachment,
 		); err != nil {
 			logger.Warnf(ctx, "Failed to bind resource %s to knowledge %s: %v", ref, knowledgeID, err)
+			continue
 		}
+		bound = append(bound, ref)
 	}
+	s.retireLateBindings(ctx, tenantID, knowledgeID, bound)
 }
 
 // bindStoredImages claims the images a document parse extracted and stored,
@@ -1238,7 +1239,7 @@ func (s *knowledgeService) bindStoredImages(
 	if s.resourceCatalog == nil || knowledge == nil || len(images) == 0 {
 		return
 	}
-	bound := 0
+	var bound []string
 	for _, img := range images {
 		ref := strings.TrimSpace(img.ServingURL)
 		if ref == "" {
@@ -1259,10 +1260,11 @@ func (s *knowledgeService) bindStoredImages(
 			logger.Warnf(ctx, "Failed to bind stored image %s to knowledge %s: %v", ref, knowledge.ID, err)
 			continue
 		}
-		bound++
+		bound = append(bound, ref)
 	}
-	if bound > 0 {
-		logger.Infof(ctx, "Bound %d/%d stored images to knowledge %s", bound, len(images), knowledge.ID)
+	if len(bound) > 0 {
+		logger.Infof(ctx, "Bound %d/%d stored images to knowledge %s", len(bound), len(images), knowledge.ID)
+		s.retireLateBindings(ctx, knowledge.TenantID, knowledge.ID, bound)
 	}
 }
 

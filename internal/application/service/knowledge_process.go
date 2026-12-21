@@ -393,14 +393,12 @@ func buildParentChildConfigs(cc types.ChunkingConfig, base chunker.SplitterConfi
 	return chunker.DeriveParentChildConfigs(base, cc.ParentChunkSize, cc.ChildChunkSize)
 }
 
-// deleteUnindexedChunks drops the chunks processChunks wrote for a knowledge
-// that failed before BatchIndex ran. Nothing reached the vector store yet, so
-// only the chunk rows need removing; left alone they would stay active under a
-// failed knowledge, the same leftovers the BatchIndex failure path cleans up.
-func (s *knowledgeService) deleteUnindexedChunks(ctx context.Context, knowledge *types.Knowledge) {
-	if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
-		logger.Errorf(ctx, "Delete chunks failed: %v", err)
+func chunkIDs(chunks []*types.Chunk) []string {
+	ids := make([]string, len(chunks))
+	for i, chunk := range chunks {
+		ids[i] = chunk.ID
 	}
+	return ids
 }
 
 // supersededChunkPurger is intentionally narrower than ChunkRepository: only
@@ -491,6 +489,23 @@ func (s *knowledgeService) collectObsoleteChunkImageURLs(
 	return obsolete
 }
 
+func (s *knowledgeService) saveIndexedKnowledge(
+	ctx context.Context, tenant *types.Tenant, knowledge *types.Knowledge, previousSize int64,
+) error {
+	delta := knowledge.StorageSize - previousSize
+	if delta == 0 {
+		return s.repo.UpdateKnowledge(ctx, knowledge)
+	}
+	if err := s.repo.UpdateIndexedKnowledge(ctx, knowledge, previousSize); err != nil {
+		knowledge.StorageSize = previousSize
+		return err
+	}
+	if tenant != nil {
+		tenant.StorageUsed = max(int64(0), tenant.StorageUsed+delta)
+	}
+	return nil
+}
+
 func (s *knowledgeService) failKnowledgeAfterSwapCleanup(
 	ctx context.Context,
 	tenantInfo *types.Tenant,
@@ -513,16 +528,8 @@ func (s *knowledgeService) failKnowledgeAfterSwapCleanup(
 	knowledge.StorageSize = 0
 	knowledge.UpdatedAt = time.Now()
 	if s.repo != nil {
-		if updateErr := s.repo.UpdateKnowledge(ctx, knowledge); updateErr != nil {
+		if updateErr := s.saveIndexedKnowledge(ctx, tenantInfo, knowledge, previousStorageSize); updateErr != nil {
 			logger.Errorf(ctx, "Update knowledge status failed after chunk swap error: %v", updateErr)
-		}
-	}
-	if previousStorageSize > 0 && tenantInfo != nil {
-		tenantInfo.StorageUsed = max(int64(0), tenantInfo.StorageUsed-previousStorageSize)
-		if s.tenantRepo != nil {
-			if adjErr := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, -previousStorageSize); adjErr != nil {
-				logger.Errorf(ctx, "Adjust tenant storage failed after chunk swap error: %v", adjErr)
-			}
 		}
 	}
 }
@@ -863,6 +870,17 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	// Create index information and perform vector indexing — only when vector/keyword is enabled.
 	// Chunks are ALWAYS saved to DB (above) because wiki needs them even without vector indexing.
 	var totalStorageSize int64
+	// Another parse may already have published a new set of chunks. Roll back
+	// only our fresh IDs, including any partially written index window.
+	attempted := 0
+	rollbackAttempt := func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := s.chunkRepo.DeleteChunks(cleanup, knowledge.TenantID, chunkIDs(insertChunks)); err != nil {
+			logger.Errorf(cleanup, "Delete chunks for failed parse of %s: %v", knowledge.ID, err)
+		}
+		s.removeVersionVectors(ctx, retrieveEngine, embeddingModel, kb, knowledge.ID, chunkIDs(textChunks[:attempted]))
+	}
 	if kb.NeedsEmbeddingModel() && embeddingModel != nil {
 		embedInput := types.JSONMap{
 			"chunks_to_embed": len(textChunks),
@@ -914,7 +932,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 				// reports a stall instead of the lookup failure that happened.
 				s.failStage(ctx, knowledge.ID, types.StageEmbedding,
 					werrors.ErrCodeUnknown, "reload tenant storage failed", err)
-				s.deleteUnindexedChunks(ctx, knowledge)
+				rollbackAttempt()
 				return nil
 			}
 			// Discount the storage this document's own previous index already occupies.
@@ -926,7 +944,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 				// is not retryable until the tenant frees space.
 				s.failStage(ctx, knowledge.ID, types.StageEmbedding,
 					werrors.ErrCodeStorageQuotaExceeded, "storage quota exceeded", nil)
-				s.deleteUnindexedChunks(ctx, knowledge)
+				rollbackAttempt()
 				return nil
 			}
 		}
@@ -936,14 +954,13 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		// cancelled → user wants to keep what was already persisted, just stop.
 		if s.isKnowledgeSourceReplaced(ctx, knowledge) {
 			logger.Infof(ctx, "Knowledge source replaced, skipping indexing: %s", knowledge.ID)
+			rollbackAttempt()
 			return nil
 		}
 		if aborted, status := s.isKnowledgeAborted(ctx, knowledge.TenantID, knowledge.ID); aborted {
 			logger.Infof(ctx, "Knowledge aborted (%s) before indexing: %s", status, knowledge.ID)
 			if status == types.ParseStatusDeleting {
-				if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
-					logger.Warnf(ctx, "Failed to cleanup chunks after deletion detected: %v", err)
-				}
+				rollbackAttempt()
 			}
 			return abortRetryErr(ctx, knowledge.ID, status)
 		}
@@ -952,12 +969,23 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 			if err = ctx.Err(); err != nil {
 				break
 			}
+			attempted += len(batch)
 			err = retrieveEngine.BatchIndex(ctx, embeddingModel, buildIndexWindow(batch))
 			if err != nil {
 				break
 			}
 		}
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err != nil {
+			rollbackAttempt()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if s.currentAttemptSuperseded(ctx, knowledge.ID) || s.isKnowledgeSourceReplaced(ctx, knowledge) {
+				return nil
+			}
 			// Embedding and vector-store errors are often transient. While the
 			// task has attempts left, leave the row processing and hand the
 			// error to the queue so the idempotent parse runs again; only the
@@ -967,17 +995,6 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 				s.failKnowledgeAfterSwapCleanup(ctx, tenantInfo, kb, knowledge, hadPreviousContent, previousStorageSize, err.Error())
 			}
 
-			// delete failed chunks
-			if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
-				logger.Errorf(ctx, "Delete chunks failed: %v", err)
-			}
-
-			// delete index
-			if err := retrieveEngine.DeleteByKnowledgeIDList(
-				ctx, []string{knowledge.ID}, embeddingModel.GetDimensions(), kb.Type,
-			); err != nil {
-				logger.Errorf(ctx, "Delete index failed: %v", err)
-			}
 			// Map vector store / embedding rate-limit errors to a
 			// stable code so the UI can offer "retry later" hints.
 			code := werrors.ErrCodeVectorStoreWriteFailed
@@ -1005,17 +1022,13 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		// and downstream stages skip via the entry guards.
 		if s.isKnowledgeSourceReplaced(ctx, knowledge) {
 			logger.Infof(ctx, "Knowledge source replaced, skipping completion: %s", knowledge.ID)
+			rollbackAttempt()
 			return nil
 		}
 		if aborted, status := s.isKnowledgeAborted(ctx, knowledge.TenantID, knowledge.ID); aborted {
 			logger.Infof(ctx, "Knowledge aborted (%s) after indexing: %s", status, knowledge.ID)
 			if status == types.ParseStatusDeleting {
-				if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
-					logger.Warnf(ctx, "Failed to cleanup chunks after deletion detected: %v", err)
-				}
-				if err := retrieveEngine.DeleteByKnowledgeIDList(ctx, []string{knowledge.ID}, embeddingModel.GetDimensions(), kb.Type); err != nil {
-					logger.Warnf(ctx, "Failed to cleanup index after deletion detected: %v", err)
-				}
+				rollbackAttempt()
 			}
 			return abortRetryErr(ctx, knowledge.ID, status)
 		}
@@ -1032,6 +1045,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 
 	if s.currentAttemptSuperseded(ctx, knowledge.ID) {
 		logger.Infof(ctx, "Parse attempt superseded, skipping completion: %s", knowledge.ID)
+		rollbackAttempt()
 		return nil
 	}
 
@@ -1062,23 +1076,28 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		now,
 	)
 
-	sourceReplaced := s.isKnowledgeSourceReplaced(ctx, knowledge)
-	if sourceReplaced {
+	if s.isKnowledgeSourceReplaced(ctx, knowledge) {
 		logger.Infof(ctx, "Skip knowledge update for %s: source file was replaced", knowledge.ID)
-	} else if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
-		logger.GetLogger(ctx).WithField("error", err).Errorf("processChunks update knowledge failed")
+		rollbackAttempt()
+		return nil
 	}
-
-	// Adjust tenant storage alongside the persisted knowledge.StorageSize so a
-	// retryable failure in post-process enqueue below cannot drift the two.
-	storageDelta := totalStorageSize - previousStorageSize
-	if !sourceReplaced && storageDelta != 0 {
-		tenantInfo.StorageUsed = max(int64(0), tenantInfo.StorageUsed+storageDelta)
-		if s.tenantRepo != nil {
-			if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, storageDelta); err != nil {
-				logger.GetLogger(ctx).WithField("error", err).Errorf("processChunks update tenant storage used failed")
-			}
+	if err := s.saveIndexedKnowledge(ctx, tenantInfo, knowledge, previousStorageSize); err != nil {
+		gone := errors.Is(err, repository.ErrKnowledgeBaseNotFound) || errors.Is(err, repository.ErrKnowledgeNotFound)
+		var quotaErr *types.StorageQuotaExceededError
+		if gone || errors.As(err, &quotaErr) || errors.Is(err, repository.ErrChunkRevisionConflict) {
+			// Deletion may have swept the index while BatchIndex was in flight.
+			// Leave the data intact when the outcome of the commit is unknown.
+			rollbackAttempt()
 		}
+		if gone {
+			return nil
+		}
+		if quotaErr != nil {
+			s.failKnowledgeAfterSwapCleanup(ctx, tenantInfo, kb, knowledge, hadPreviousContent, previousStorageSize, err.Error())
+			return nil
+		}
+		logger.GetLogger(ctx).WithField("error", err).Errorf("processChunks update knowledge failed")
+		return err
 	}
 
 	return s.scheduleChunkEnrichment(ctx, knowledge, kb, chunks, options)
@@ -3918,6 +3937,9 @@ func (s *knowledgeService) settleKnowledgeBaseReadFailure(
 	knowledge.ErrorMessage = fmt.Sprintf("failed to get knowledge base: %v", readErr)
 	knowledge.UpdatedAt = time.Now()
 	if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
+		if errors.Is(err, repository.ErrKnowledgeBaseNotFound) || errors.Is(err, repository.ErrKnowledgeNotFound) {
+			return nil // The deletion worker owns the row now.
+		}
 		// Retry: acknowledging now would leave the terminal state unwritten.
 		return fmt.Errorf("mark knowledge %s failed: %w", knowledge.ID, err)
 	}

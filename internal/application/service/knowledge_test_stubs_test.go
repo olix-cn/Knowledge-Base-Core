@@ -186,7 +186,9 @@ func (c *fakeCatalog) Bind(_ context.Context, ref, ownerType, ownerID, relation 
 	c.binds = append(c.binds, bindCall{ref, ownerType, ownerID, relation})
 	return c.bindErr
 }
-func (c *fakeCatalog) MarkDeleted(context.Context, string) error { return nil }
+func (c *fakeCatalog) DeleteIfUnbound(context.Context, string, func(string) error) error {
+	return nil
+}
 
 func (c *fakeCatalog) Release(_ context.Context, ref, ownerType, ownerID string) (int64, error) {
 	c.releases = append(c.releases, ref+"|"+ownerType+"|"+ownerID)
@@ -208,6 +210,10 @@ func (c *fakeCatalog) ListReferencesByOwner(_ context.Context, _ string, ownerID
 		out = append(out, c.ownerRefs[id]...)
 	}
 	return out, nil
+}
+
+func (c *fakeCatalog) ListKnowledgeFiles(ctx context.Context, id string) ([]string, error) {
+	return c.ListReferencesByOwner(ctx, types.ResourceOwnerKnowledge, id)
 }
 
 var _ interfaces.ResourceCatalog = (*fakeCatalog)(nil)

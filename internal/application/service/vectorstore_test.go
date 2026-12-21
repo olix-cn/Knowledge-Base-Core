@@ -703,7 +703,7 @@ func (r *realKBRepo) ListKnowledgeBasesByTenantID(_ context.Context, _ uint64) (
 func (r *realKBRepo) UpdateKnowledgeBase(_ context.Context, _ *types.KnowledgeBase) error {
 	return nil
 }
-func (r *realKBRepo) DeleteKnowledgeBase(_ context.Context, _ string) error {
+func (r *realKBRepo) DeleteKnowledgeBase(context.Context, types.KBDeletePayload) error {
 	return nil
 }
 func insertGuardStore(t *testing.T, db *gorm.DB, id string, tenantID uint64) {

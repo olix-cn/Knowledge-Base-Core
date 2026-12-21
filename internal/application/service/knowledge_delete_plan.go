@@ -76,7 +76,6 @@ type knowledgeDeletePlan struct {
 	ids       []string
 	knowledge []*types.Knowledge
 	kbs       map[string]*types.KnowledgeBase
-	files     map[string]interfaces.FileService
 	imageInfo []interfaces.ChunkImageInfo
 }
 
@@ -86,9 +85,8 @@ func (s *knowledgeService) planKnowledgeDelete(ctx context.Context, ids []string
 		return nil, err
 	}
 	plan := &knowledgeDeletePlan{
-		ctx:   ctx,
-		kbs:   make(map[string]*types.KnowledgeBase),
-		files: make(map[string]interfaces.FileService),
+		ctx: ctx,
+		kbs: make(map[string]*types.KnowledgeBase),
 	}
 	if len(ids) == 0 {
 		return plan, nil
@@ -152,15 +150,12 @@ func (s *knowledgeService) planKnowledgeDelete(ctx context.Context, ids []string
 	if len(plan.ids) == 0 {
 		return plan, nil
 	}
-	// Resolve owner storage/index context and all KB routing before mutations.
+	// Resolve the owner context before mutations.
 	ctx, err = withKBWriteTenantInfo(ctx, plan.kbs[plan.knowledge[0].KnowledgeBaseID], s.tenantRepo)
 	if err != nil {
 		return nil, err
 	}
 	plan.ctx = ctx
-	for id, kb := range plan.kbs {
-		plan.files[id] = s.resolveFileService(ctx, kb)
-	}
 	plan.imageInfo, err = s.chunkRepo.ListImageInfoByKnowledgeIDs(ctx, tenant, plan.ids)
 	if err != nil {
 		return nil, err

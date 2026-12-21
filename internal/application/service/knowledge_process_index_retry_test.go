@@ -24,6 +24,7 @@ func (r *indexRetryKnowledgeRepo) UpdateKnowledge(_ context.Context, k *types.Kn
 type indexRetryChunkRepo struct {
 	parentChildChunkService
 	deletes int
+	removed []string
 }
 
 func (s *indexRetryChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64, string) error {
@@ -31,10 +32,19 @@ func (s *indexRetryChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64,
 	return nil
 }
 
+func (s *indexRetryChunkRepo) DeleteChunks(ctx context.Context, _ uint64, ids []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.removed = append(s.removed, ids...)
+	return nil
+}
+
 type failingIndexEngine struct {
 	parentChildRetrieveEngine
 	err          error
 	indexDeletes int
+	removed      []string
 }
 
 func (e *failingIndexEngine) BatchIndex(
@@ -45,6 +55,11 @@ func (e *failingIndexEngine) BatchIndex(
 
 func (e *failingIndexEngine) DeleteByKnowledgeIDList(context.Context, []string, int, string) error {
 	e.indexDeletes++
+	return nil
+}
+
+func (e *failingIndexEngine) DeleteByChunkIDList(_ context.Context, ids []string, _ int, _ string) error {
+	e.removed = append(e.removed, ids...)
 	return nil
 }
 
@@ -111,8 +126,10 @@ func TestProcessChunksRetriesBatchIndexFailureBeforeLastAttempt(t *testing.T) {
 		require.NotEqual(t, types.ParseStatusFailed, update.ParseStatus)
 	}
 	// Partial chunks and vectors are still removed; the retry rebuilds them.
-	require.Equal(t, 2, chunks.deletes)
-	require.Equal(t, 2, engine.indexDeletes)
+	require.Equal(t, 1, chunks.deletes)
+	require.Equal(t, 1, engine.indexDeletes)
+	require.Equal(t, []string{chunks.created[0].ID}, chunks.removed)
+	require.Equal(t, chunks.removed, engine.removed)
 	require.Zero(t, chunks.purges, "a failed index must retain soft-deleted history for recovery")
 }
 
@@ -134,7 +151,9 @@ func TestProcessChunksFailsKnowledgeOnLastBatchIndexAttempt(t *testing.T) {
 	last := repo.updates[len(repo.updates)-1]
 	require.Equal(t, types.ParseStatusFailed, last.ParseStatus)
 	require.Equal(t, "embedding endpoint unavailable", last.ErrorMessage)
-	require.Equal(t, 2, chunks.deletes)
-	require.Equal(t, 2, engine.indexDeletes)
+	require.Equal(t, 1, chunks.deletes)
+	require.Equal(t, 1, engine.indexDeletes)
+	require.Equal(t, []string{chunks.created[0].ID}, chunks.removed)
+	require.Equal(t, chunks.removed, engine.removed)
 	require.Zero(t, chunks.purges, "a terminal index failure must retain soft-deleted history for recovery")
 }

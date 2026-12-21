@@ -32,7 +32,7 @@ type ResourceRepository interface {
 	// the same hash (duplicates registered before this lookup existed), so
 	// the oldest live row wins and the result is stable across calls.
 	GetActiveByContentHash(ctx context.Context, tenantID uint64, contentHash string) (*types.StoredResource, error)
-	MarkDeleted(ctx context.Context, id string) error
+	DeleteIfUnbound(ctx context.Context, handle string, remove func(physicalPath string) error) error
 	CreateBinding(ctx context.Context, binding *types.ResourceBinding) error
 	DeleteBinding(ctx context.Context, resourceID, ownerType, ownerID string) error
 	CountBindings(ctx context.Context, resourceID string) (int64, error)
@@ -105,7 +105,11 @@ type ResourceCatalog interface {
 	// handles it released could not be re-bound once DeleteFile marked them
 	// deleted.
 	ListReferencesByOwner(ctx context.Context, ownerType string, ownerIDs ...string) ([]string, error)
-	MarkDeleted(ctx context.Context, reference string) error
+	// ListKnowledgeFiles includes source files, including unpublished replacements.
+	// Only use it when permanently removing the document.
+	ListKnowledgeFiles(ctx context.Context, knowledgeID string) ([]string, error)
+	// DeleteIfUnbound serializes the last ownership check and removal with new bindings.
+	DeleteIfUnbound(ctx context.Context, reference string, remove func(physicalPath string) error) error
 	CreateAccessGrant(ctx context.Context, reference string, ttl time.Duration) (string, error)
 	ResolveAccessGrant(ctx context.Context, token string) (*types.StoredResource, error)
 }

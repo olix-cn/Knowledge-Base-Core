@@ -67,13 +67,19 @@ func (c *contentCatalogStub) ResolvePath(
 }
 
 func (c *contentCatalogStub) Bind(context.Context, string, string, string, string) error { return nil }
-func (c *contentCatalogStub) MarkDeleted(context.Context, string) error                  { return nil }
+func (c *contentCatalogStub) DeleteIfUnbound(context.Context, string, func(string) error) error {
+	return nil
+}
 
 func (c *contentCatalogStub) Release(context.Context, string, string, string) (int64, error) {
 	return 0, nil
 }
 
 func (c *contentCatalogStub) ListReferencesByOwner(context.Context, string, ...string) ([]string, error) {
+	return nil, nil
+}
+
+func (c *contentCatalogStub) ListKnowledgeFiles(context.Context, string) ([]string, error) {
 	return nil, nil
 }
 

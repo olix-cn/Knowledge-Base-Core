@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+
 	"github.com/hibiken/asynq"
+	"knowledge-base-core/internal/types"
 )
 
 type kbDeleteKBRepo struct {
@@ -10,9 +12,9 @@ type kbDeleteKBRepo struct {
 	deletedID string
 }
 
-func (r *kbDeleteKBRepo) DeleteKnowledgeBase(_ context.Context, id string) error {
-	r.deletedID = id
-	delete(r.rows, id)
+func (r *kbDeleteKBRepo) DeleteKnowledgeBase(_ context.Context, payload types.KBDeletePayload) error {
+	r.deletedID = payload.KnowledgeBaseID
+	delete(r.rows, r.deletedID)
 	return nil
 }
 

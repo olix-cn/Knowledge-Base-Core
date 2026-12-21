@@ -27,6 +27,23 @@ type SourceCleanup struct {
 
 func (SourceCleanup) TableName() string { return "source_cleanup" }
 
+// Once a standalone deletion commits, a retry cannot find the document in
+// the live list. Keep its file snapshot in the same transaction as the row.
+func planDeletedFiles(tx *gorm.DB, tenantID uint64, docs []types.Knowledge, files map[string][]string) error {
+	jobs := make([]SourceCleanup, 0, len(docs))
+	for _, doc := range docs {
+		data, err := json.Marshal(files[doc.ID])
+		if err != nil {
+			return err
+		}
+		jobs = append(jobs, SourceCleanup{
+			ID: uuid.NewString(), TenantID: tenantID, KBID: doc.KnowledgeBaseID, KnowledgeID: doc.ID,
+			Kind: "document_files", Resource: string(data), RetryAt: time.Now().UTC(),
+		})
+	}
+	return tx.CreateInBatches(jobs, 100).Error
+}
+
 func planRetirement(tx *gorm.DB, k *types.Knowledge, values map[string]interface{}, retired []string) error {
 	add := func(kind, resource string) error {
 		return tx.Create(&SourceCleanup{ID: uuid.NewString(), TenantID: k.TenantID, KBID: k.KnowledgeBaseID,
@@ -67,19 +84,50 @@ type SourceOperations struct{ DB *gorm.DB }
 
 func NewSourceOperations(db *gorm.DB) *SourceOperations { return &SourceOperations{DB: db} }
 
+func (s *SourceOperations) RetireFiles(ctx context.Context, tenantID uint64, kbID, knowledgeID string, refs []string) error {
+	jobs := make([]SourceCleanup, 0, len(refs))
+	for _, ref := range refs {
+		jobs = append(jobs, SourceCleanup{
+			ID: uuid.NewString(), TenantID: tenantID, KBID: kbID, KnowledgeID: knowledgeID,
+			Kind: "file", Resource: ref, RetryAt: time.Now().UTC(),
+		})
+	}
+	return s.DB.WithContext(ctx).CreateInBatches(jobs, 100).Error
+}
+
+func (s *SourceOperations) RetireVectors(ctx context.Context, kb *types.KnowledgeBase, knowledgeID string, ids []string) error {
+	return planRetirement(s.DB.WithContext(ctx), &types.Knowledge{
+		ID: knowledgeID, TenantID: kb.TenantID, KnowledgeBaseID: kb.ID, EmbeddingModelID: kb.EmbeddingModelID,
+	}, nil, ids)
+}
+
 func (s *SourceOperations) Start(ctx context.Context, op *SourceOperation) (bool, error) {
 	op.UpdatedAt = time.Now().UTC()
-	res := s.DB.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(op)
-	if res.Error != nil || res.RowsAffected == 1 {
-		return res.RowsAffected == 1, res.Error
+	var created bool
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize new receipts with cancellation in DeleteKnowledgeBase.
+		if err := assertKnowledgeActive(tx, op.TenantID, op.KBID, op.KnowledgeID); err != nil {
+			return err
+		}
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(op)
+		created = res.RowsAffected == 1
+		return res.Error
+	})
+	if err != nil || created {
+		return created && err == nil, err
 	}
 	var previous SourceOperation
-	err := s.DB.WithContext(ctx).Where("tenant_id = ? AND kb_id = ? AND knowledge_id = ? AND caller_id = ? AND request_key = ?",
+	err = s.DB.WithContext(ctx).Where("tenant_id = ? AND kb_id = ? AND knowledge_id = ? AND caller_id = ? AND request_key = ?",
 		op.TenantID, op.KBID, op.KnowledgeID, op.CallerID, op.RequestKey).First(&previous).Error
 	if err == nil {
 		*op = previous
 	}
 	return false, err
+}
+
+func cancelSourceOperations(scope *gorm.DB) error {
+	return scope.Model(&SourceOperation{}).Where("status IN ?", []string{"accepted", "processing"}).
+		Updates(map[string]any{"status": "cancelled", "updated_at": time.Now().UTC()}).Error
 }
 
 func (s *SourceOperations) Get(ctx context.Context, tenant, caller uint64, id string) (*SourceOperation, error) {
@@ -88,21 +136,23 @@ func (s *SourceOperations) Get(ctx context.Context, tenant, caller uint64, id st
 	return &op, err
 }
 
-// Prune deletes source operation idempotency records older than before.
+// Prune only expires completed receipts. An in-flight operation still owns its key.
 func (s *SourceOperations) Prune(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	var ids []string
+	terminal := []string{"published", "failed", "cancelled"}
 	if err := s.DB.WithContext(ctx).Model(&SourceOperation{}).
-		Where("updated_at < ?", before).Order("updated_at").Limit(limit).
+		Where("status IN ? AND updated_at < ?", terminal, before).Order("updated_at").Limit(limit).
 		Pluck("id", &ids).Error; err != nil {
 		return 0, err
 	}
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	res := s.DB.WithContext(ctx).Where("id IN ?", ids).Delete(&SourceOperation{})
+	res := s.DB.WithContext(ctx).Where("id IN ? AND status IN ? AND updated_at < ?", ids, terminal, before).
+		Delete(&SourceOperation{})
 	return res.RowsAffected, res.Error
 }
 

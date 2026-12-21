@@ -72,6 +72,7 @@ func TestListPaged_ExcludesDeletingByDefault(t *testing.T) {
 // the default list may only be hidden while cleanup is still in progress.
 func TestGetKnowledgeBatch_TracksDeletionUntilSoftDelete(t *testing.T) {
 	db := setupKnowledgeTestDB(t)
+	require.NoError(t, db.AutoMigrate(&SourceOperation{}))
 	repo := NewKnowledgeRepository(db).(*knowledgeRepository)
 	ctx := context.Background()
 	kbID := uuid.New().String()
@@ -94,7 +95,7 @@ func TestGetKnowledgeBatch_TracksDeletionUntilSoftDelete(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, types.ParseStatusFailed, rows[0].ParseStatus)
 
-	require.NoError(t, repo.DeleteKnowledgeList(ctx, 1, []string{id}))
+	require.NoError(t, repo.DeleteKnowledgeList(ctx, 1, []string{id}, nil))
 	rows, err = repo.GetKnowledgeBatch(ctx, 1, []string{id})
 	require.NoError(t, err)
 	assert.Empty(t, rows)

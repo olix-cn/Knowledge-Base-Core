@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/models/embedding"
 	"knowledge-base-core/internal/types"
 )
@@ -16,6 +17,7 @@ type chunkIndexWindowEngine struct {
 	estimateSizes []int
 	indexSizes    []int
 	indexed       []types.IndexInfo
+	removed       []string
 	failAt        int
 	cancel        context.CancelFunc
 	indexDeletes  int
@@ -54,19 +56,32 @@ func (e *chunkIndexWindowEngine) DeleteByKnowledgeIDList(context.Context, []stri
 	return nil
 }
 
-type chunkIndexWindowTenantRepo struct {
-	quotaTenantRepo
-	adjusted int64
+func (e *chunkIndexWindowEngine) DeleteByChunkIDList(ctx context.Context, ids []string, _ int, _ string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.removed = append(e.removed, ids...)
+	return nil
 }
 
-func (r *chunkIndexWindowTenantRepo) AdjustStorageUsed(_ context.Context, _ uint64, delta int64) error {
-	r.adjusted += delta
+type chunkIndexWindowRepo struct {
+	parentChildKnowledgeRepo
+	quotaTenantRepo
+	adjusted int64
+	saveErr  error
+}
+
+func (r *chunkIndexWindowRepo) UpdateIndexedKnowledge(_ context.Context, k *types.Knowledge, previousSize int64) error {
+	if r.saveErr != nil {
+		return r.saveErr
+	}
+	r.adjusted += k.StorageSize - previousSize
 	return nil
 }
 
 func chunkIndexWindowFixture(ctx context.Context, count int) (
 	context.Context, *knowledgeService, *types.KnowledgeBase, *types.Knowledge,
-	[]types.ParsedChunk, *chunkIndexWindowEngine, *chunkIndexWindowTenantRepo,
+	[]types.ParsedChunk, *chunkIndexWindowEngine, *chunkIndexWindowRepo,
 ) {
 	knowledge := &types.Knowledge{
 		ID: "knowledge-1", TenantID: 1, KnowledgeBaseID: "kb-1",
@@ -80,9 +95,12 @@ func chunkIndexWindowFixture(ctx context.Context, count int) (
 			RetrieverEngineType: types.RetrieverEngineType("postgres"),
 		}}},
 	}
-	tenantRepo := &chunkIndexWindowTenantRepo{quotaTenantRepo: quotaTenantRepo{tenant: tenant}}
+	tenantRepo := &chunkIndexWindowRepo{
+		parentChildKnowledgeRepo: parentChildKnowledgeRepo{knowledge: knowledge},
+		quotaTenantRepo:          quotaTenantRepo{tenant: tenant},
+	}
 	svc := &knowledgeService{
-		repo:           &parentChildKnowledgeRepo{knowledge: knowledge},
+		repo:           tenantRepo,
 		chunkRepo:      &indexRetryChunkRepo{},
 		modelService:   parentChildModelService{embedder: parentChildEmbedder{}},
 		retrieveEngine: parentChildRetrieveRegistry{engine: engine},
@@ -146,7 +164,10 @@ func TestProcessChunksChecksWholeDocumentQuotaBeforeIndexingWindows(t *testing.T
 	require.NoError(t, svc.processChunks(ctx, kb, knowledge, chunks))
 	require.Equal(t, types.ParseStatusFailed, knowledge.ParseStatus)
 	require.Empty(t, engine.indexSizes, "quota must be checked before writing any window")
-	require.Equal(t, 2, svc.chunkRepo.(*indexRetryChunkRepo).deletes)
+	rows := svc.chunkRepo.(*indexRetryChunkRepo)
+	require.Equal(t, 1, rows.deletes)
+	require.Len(t, rows.removed, len(chunks))
+	require.Empty(t, engine.removed)
 	require.Zero(t, tenantRepo.adjusted)
 }
 
@@ -166,9 +187,17 @@ func TestProcessChunksRollsBackEarlierIndexWindows(t *testing.T) {
 				require.Contains(t, knowledge.ErrorMessage, "index write failed")
 			}
 			require.Len(t, engine.indexSizes, 2, "do not send later windows after a failure")
-			require.Empty(t, engine.indexed, "earlier windows must be rolled back with the failed document")
-			require.Equal(t, 2, engine.indexDeletes)
-			require.Equal(t, 2, svc.chunkRepo.(*indexRetryChunkRepo).deletes)
+			rows := svc.chunkRepo.(*indexRetryChunkRepo)
+			require.Equal(t, 1, rows.deletes)
+			require.Equal(t, 1, engine.indexDeletes)
+			require.Len(t, rows.removed, len(chunks))
+			require.Len(t, engine.removed, 400, "include the failed window, exclude unsent windows")
+			for i, chunk := range chunks {
+				require.Equal(t, chunk.ChunkID, rows.removed[i])
+				if i < 400 {
+					require.Equal(t, chunk.ChunkID, engine.removed[i])
+				}
+			}
 			require.Zero(t, tenantRepo.adjusted)
 			require.Zero(t, knowledge.StorageSize)
 			require.Empty(t, knowledge.EnableStatus)
@@ -181,8 +210,55 @@ func TestProcessChunksStopsIndexWindowsOnCancellation(t *testing.T) {
 	defer cancel()
 	ctx, svc, kb, knowledge, chunks, engine, tenantRepo := chunkIndexWindowFixture(base, 437)
 	engine.cancel = cancel
-	_ = svc.processChunks(ctx, kb, knowledge, chunks)
+	require.ErrorIs(t, svc.processChunks(ctx, kb, knowledge, chunks, ProcessChunksOptions{
+		ParentChunks: []types.ParsedParentChunk{{Content: "parent"}},
+	}), context.Canceled)
 	require.Len(t, engine.indexSizes, 1, "a cancelled run must not write another window")
+	rows := svc.chunkRepo.(*indexRetryChunkRepo)
+	require.Equal(t, 1, rows.deletes)
+	require.Equal(t, 1, engine.indexDeletes)
+	require.Len(t, rows.removed, len(chunks)+1)
+	require.Len(t, engine.removed, 200)
+	for i, id := range engine.removed {
+		require.Equal(t, chunks[i].ChunkID, id)
+	}
 	require.Zero(t, tenantRepo.adjusted)
 	require.Empty(t, knowledge.EnableStatus)
+}
+
+func TestProcessChunksRejectedAfterIndexing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		gone bool
+	}{
+		{"KB deleted", repository.ErrKnowledgeBaseNotFound, true},
+		{"document deleted", repository.ErrKnowledgeNotFound, true},
+		{"commit outcome unknown", errors.New("connection lost"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, svc, kb, doc, chunks, engine, repo := chunkIndexWindowFixture(t.Context(), 2)
+			queue := &slotReleaseEnqueuer{}
+			svc.task = queue
+			repo.saveErr = tc.err
+			err := svc.processChunks(ctx, kb, doc, chunks)
+			require.Len(t, engine.indexed, 2)
+			require.Equal(t, 1, engine.indexDeletes, "only the initial cleanup may delete by document ID")
+			rows := svc.chunkRepo.(*indexRetryChunkRepo)
+			require.Equal(t, 1, rows.deletes)
+			if tc.gone {
+				require.NoError(t, err)
+				require.ElementsMatch(t, []string{chunks[0].ChunkID, chunks[1].ChunkID}, engine.removed)
+				require.ElementsMatch(t, engine.removed, rows.removed)
+			} else {
+				require.ErrorIs(t, err, tc.err)
+				require.Empty(t, engine.removed)
+				require.Empty(t, rows.removed)
+			}
+			require.Zero(t, doc.StorageSize)
+			require.Zero(t, repo.adjusted)
+			require.Zero(t, repo.tenant.StorageUsed)
+			require.Zero(t, queue.postProcess)
+		})
+	}
 }

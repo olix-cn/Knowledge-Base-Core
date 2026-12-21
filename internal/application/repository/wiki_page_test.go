@@ -290,6 +290,8 @@ func TestList_QuerySearchesSQLiteTextFieldsAndEscapesWildcards(t *testing.T) {
 // a folder, and that ListDistinctCategoryPaths reflects the folder paths.
 func TestFolderTree_CRUDAndChildListing(t *testing.T) {
 	db := setupWikiPagesTestDB(t)
+	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb-f", TenantID: 1}).Error)
 	repo := NewWikiPageRepository(db)
 	ctx := context.Background()
 
@@ -743,6 +745,10 @@ func TestDeleteRevisionsByPageOnlyTouchesThatPage(t *testing.T) {
 
 func TestDeleteByKnowledgeBaseIDScopesSoftAndHardDeletes(t *testing.T) {
 	db := setupWikiPagesTestDB(t)
+	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	for _, id := range []string{"kb-victim", "kb-other"} {
+		require.NoError(t, db.Create(&types.KnowledgeBase{ID: id, TenantID: 1}).Error)
+	}
 	repo := NewWikiPageRepository(db)
 	ctx := context.Background()
 
@@ -1065,6 +1071,7 @@ func TestFindSimilarPagesSQLitePunctuationVariants(t *testing.T) {
 func TestCreateWikiPageRequiresActiveKnowledgeBase(t *testing.T) {
 	db := setupWikiPagesTestDB(t)
 	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	require.NoError(t, db.AutoMigrate(&types.TaskPendingOp{}, &SourceOperation{}))
 	kb := makeKB(nil)
 	require.NoError(t, db.Create(kb).Error)
 	ctx := context.Background()
@@ -1076,10 +1083,13 @@ func TestCreateWikiPageRequiresActiveKnowledgeBase(t *testing.T) {
 	page := makeWikiPage(kb.ID, "entity/before-delete", types.WikiPageTypeEntity, types.WikiPageStatusPublished)
 	require.NoError(t, wiki.Create(ctx, page))
 
-	require.NoError(t, NewKnowledgeBaseRepository(db).DeleteKnowledgeBase(ctx, kb.ID))
+	require.NoError(t, NewKnowledgeBaseRepository(db).DeleteKnowledgeBase(ctx,
+		types.KBDeletePayload{TenantID: kb.TenantID, KnowledgeBaseID: kb.ID}))
 	require.NoError(t, wiki.DeleteByKnowledgeBaseID(ctx, kb.TenantID, kb.ID))
 	late := makeWikiPage(kb.ID, "entity/late", types.WikiPageTypeEntity, types.WikiPageStatusPublished)
 	require.ErrorIs(t, wiki.Create(ctx, late), ErrKnowledgeBaseNotFound)
+	require.ErrorIs(t, wiki.CreateFolder(ctx, &types.WikiFolder{TenantID: kb.TenantID, KnowledgeBaseID: kb.ID}), ErrKnowledgeBaseNotFound)
+	require.ErrorIs(t, wiki.CreateIssue(ctx, &types.WikiPageIssue{TenantID: kb.TenantID, KnowledgeBaseID: kb.ID}), ErrKnowledgeBaseNotFound)
 
 	var rows int64
 	require.NoError(t, db.Model(&types.WikiPage{}).Where("knowledge_base_id = ?", kb.ID).Count(&rows).Error)
@@ -1088,7 +1098,7 @@ func TestCreateWikiPageRequiresActiveKnowledgeBase(t *testing.T) {
 
 func TestCreateWikiPageWaitsForKnowledgeBaseDeletionPostgres(t *testing.T) {
 	db := setupWikiSnapshotPostgresDB(t)
-	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}))
+	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.TaskPendingOp{}, &SourceOperation{}))
 	kb := makeKB(nil)
 	require.NoError(t, db.Create(kb).Error)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1096,7 +1106,8 @@ func TestCreateWikiPageWaitsForKnowledgeBaseDeletionPostgres(t *testing.T) {
 	deleting := db.WithContext(ctx).Begin()
 	require.NoError(t, deleting.Error)
 	defer deleting.Rollback()
-	require.NoError(t, NewKnowledgeBaseRepository(deleting).DeleteKnowledgeBase(ctx, kb.ID))
+	require.NoError(t, NewKnowledgeBaseRepository(deleting).DeleteKnowledgeBase(ctx,
+		types.KBDeletePayload{TenantID: kb.TenantID, KnowledgeBaseID: kb.ID}))
 
 	late := makeWikiPage(kb.ID, "entity/late", types.WikiPageTypeEntity, types.WikiPageStatusPublished)
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

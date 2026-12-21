@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -84,9 +86,35 @@ func (r *knowledgeBaseRepository) ListKnowledgeBasesByTenantID(
 	return kbs, nil
 }
 
-// UpdateKnowledgeBase updates a knowledge base
+// Writers that finish before a soft delete must be visible to the cleanup
+// job. Writers that arrive afterwards must not add data to a hidden KB.
+func assertKnowledgeBaseActive(tx *gorm.DB, tenantID uint64, kbID string) error {
+	var kb types.KnowledgeBase
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+		Where("id = ? AND tenant_id = ?", kbID, tenantID).Take(&kb).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrKnowledgeBaseNotFound
+	}
+	return err
+}
+
+func createInKnowledgeBase(db *gorm.DB, tenantID uint64, kbID string, row any) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := assertKnowledgeBaseActive(tx, tenantID, kbID); err != nil {
+			return err
+		}
+		return tx.Create(row).Error
+	})
+}
+
+// Save would fall back to an upsert after a concurrent soft delete.
 func (r *knowledgeBaseRepository) UpdateKnowledgeBase(ctx context.Context, kb *types.KnowledgeBase) error {
-	return r.db.WithContext(ctx).Save(kb).Error
+	res := r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", kb.TenantID, kb.ID).
+		Select("*").Omit("DeletedAt").Updates(kb)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return ErrKnowledgeBaseNotFound
+	}
+	return res.Error
 }
 
 // UpdateKnowledgeBaseGeneratedProfile writes the generated_profile column
@@ -110,18 +138,45 @@ func (r *knowledgeBaseRepository) UpdateKnowledgeBaseGeneratedProfile(
 		}).Error
 }
 
-// DeleteKnowledgeBase deletes a knowledge base
-func (r *knowledgeBaseRepository) DeleteKnowledgeBase(ctx context.Context, id string) error {
-	return r.db.WithContext(ctx).Where("id = ?", id).Delete(&types.KnowledgeBase{}).Error
+// Only the transaction that transitions the KB to deleted may create a cleanup job.
+func (r *knowledgeBaseRepository) DeleteKnowledgeBase(ctx context.Context, payload types.KBDeletePayload) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Where("tenant_id = ? AND id = ?", payload.TenantID, payload.KnowledgeBaseID).
+			Delete(&types.KnowledgeBase{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrKnowledgeBaseNotFound
+		}
+		// Cancelled queue entries will never publish a result for these receipts.
+		if err := cancelSourceOperations(tx.Where("tenant_id = ? AND kb_id = ?", payload.TenantID, payload.KnowledgeBaseID)); err != nil {
+			return err
+		}
+		return tx.Create(&types.TaskPendingOp{
+			TenantID: payload.TenantID, TaskType: types.TypeKBDelete,
+			Scope: types.TaskScopeDeletedKB, ScopeID: payload.KnowledgeBaseID,
+			Op: "delete", DedupKey: payload.KnowledgeBaseID, Payload: data, EnqueuedAt: time.Now(),
+		}).Error
+	})
 }
 
-// CountByVectorStoreID counts active knowledge bases that are bound to the
-// given vector store within a tenant scope.
-//
-// Soft-delete filter is applied automatically by GORM because KnowledgeBase
-// has a gorm.DeletedAt column — we deliberately do not add an explicit
-// `deleted_at IS NULL` predicate to keep the single source of truth on the
-// auto-scope.
+// A hidden KB still needs its vector store and embedding model until both
+// the KB job and any independently retired vector batches have drained.
+// Restrict this exception to dependency checks; normal reads stay scoped.
+func pendingVectorCleanup(db *gorm.DB, tenantID uint64) (deleting, retiring *gorm.DB) {
+	deleting = db.Model(&types.TaskPendingOp{}).Select("scope_id").
+		Where("tenant_id = ? AND task_type = ? AND scope = ?", tenantID, types.TypeKBDelete, types.TaskScopeDeletedKB)
+	retiring = db.Model(&SourceCleanup{}).Select("kb_id").
+		Where("tenant_id = ? AND kind = 'vectors' AND abandoned_at IS NULL", tenantID)
+	return deleting, retiring
+}
+
+// CountByVectorStoreID counts tenant KBs that still depend on the store.
 //
 // Pass db == nil to use the repository's default db handle; pass a *gorm.DB
 // bound to a transaction (e.g., from db.Transaction) to share the same
@@ -135,43 +190,47 @@ func (r *knowledgeBaseRepository) CountByVectorStoreID(
 		db = r.db
 	}
 	var count int64
-	err := db.WithContext(ctx).
-		Model(&types.KnowledgeBase{}).
+	db = db.WithContext(ctx)
+	deleting, retiring := pendingVectorCleanup(db, tenantID)
+	err := db.Unscoped().Model(&types.KnowledgeBase{}).
 		Where("tenant_id = ? AND vector_store_id = ?", tenantID, storeID).
+		Where("deleted_at IS NULL OR id IN (?) OR id IN (?)", deleting, retiring).
 		Count(&count).Error
 	return count, err
 }
 
-// CountByModelID counts active knowledge bases that reference modelID in any
-// model-binding column (scalar fields or JSON config blobs).
+func knowledgeBasesUsingModel(db *gorm.DB, tenantID uint64, modelID string) *gorm.DB {
+	deleting, retiring := pendingVectorCleanup(db, tenantID)
+	// Each live document and retired batch records the model used to index it.
+	// It may differ from the KB's current setting.
+	documents := db.Model(&types.Knowledge{}).Select("knowledge_base_id").
+		Where("tenant_id = ? AND embedding_model_id = ?", tenantID, modelID)
+	retiring = retiring.Where("model_id = ?", modelID)
+	active := scopeKnowledgeBasesByModelID(db.Where("deleted_at IS NULL"), modelID)
+	return db.Unscoped().Model(&types.KnowledgeBase{}).Where("tenant_id = ?", tenantID).
+		Where(active.Or("embedding_model_id = ? AND id IN (?)", modelID, deleting).
+			Or("id IN (?)", documents).Or("id IN (?)", retiring))
+}
+
 func (r *knowledgeBaseRepository) CountByModelID(
 	ctx context.Context, tenantID uint64, modelID string,
 ) (int64, error) {
 	var count int64
-	query := r.db.WithContext(ctx).
-		Model(&types.KnowledgeBase{}).
-		Where("tenant_id = ?", tenantID)
-	query = scopeKnowledgeBasesByModelID(query, modelID)
-	err := query.Count(&count).Error
+	err := knowledgeBasesUsingModel(r.db.WithContext(ctx), tenantID, modelID).Count(&count).Error
 	return count, err
 }
 
-// ListModelUsages returns active knowledge bases that reference modelID. It
-// selects only the columns needed to identify the resource and its bindings;
-// GORM's default scope excludes soft-deleted rows.
+// ListModelUsages uses the same dependency checks as CountByModelID.
 func (r *knowledgeBaseRepository) ListModelUsages(
 	ctx context.Context, tenantID uint64, modelID string,
 ) ([]types.ModelUsageResource, error) {
 	rows := make([]*types.KnowledgeBase, 0)
-	query := r.db.WithContext(ctx).
-		Model(&types.KnowledgeBase{}).
+	query := knowledgeBasesUsingModel(r.db.WithContext(ctx), tenantID, modelID).
 		Select(
-			"id", "name", "embedding_model_id", "summary_model_id",
+			"id", "name", "deleted_at", "embedding_model_id", "summary_model_id",
 			"image_processing_config", "vlm_config", "asr_config", "wiki_config", "auto_tag_config",
 			"question_generation_config",
-		).
-		Where("tenant_id = ?", tenantID)
-	query = scopeKnowledgeBasesByModelID(query, modelID)
+		)
 	if err := query.Order("name ASC, id ASC").Limit(types.ModelUsageListLimit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -179,8 +238,8 @@ func (r *knowledgeBaseRepository) ListModelUsages(
 	usages := make([]types.ModelUsageResource, 0, len(rows))
 	for _, row := range rows {
 		bindings := knowledgeBaseModelUsageBindings(row, modelID)
-		if len(bindings) == 0 {
-			continue
+		if row.DeletedAt.Valid || len(bindings) == 0 {
+			bindings = []types.ModelUsageBinding{types.ModelUsageBindingEmbeddingModel}
 		}
 		usages = append(usages, types.ModelUsageResource{
 			ID:       row.ID,

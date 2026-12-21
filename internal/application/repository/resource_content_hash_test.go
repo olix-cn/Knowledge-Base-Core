@@ -21,7 +21,7 @@ func newResourceContentHashTestRepo(t *testing.T) *resourceRepository {
 	// second pooled connection.
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&types.StoredResource{}))
+	require.NoError(t, db.AutoMigrate(&types.StoredResource{}, &types.ResourceBinding{}))
 	return NewResourceRepository(db).(*resourceRepository)
 }
 
@@ -76,11 +76,17 @@ func TestGetActiveByContentHashIgnoresDeletedRows(t *testing.T) {
 	ctx := context.Background()
 	repo := newResourceContentHashTestRepo(t)
 	require.NoError(t, repo.Create(ctx, storedResource("r1", "HandleAAAAAAAAAAAAAA01", 7, "hash-a", time.Now())))
-	require.NoError(t, repo.MarkDeleted(ctx, "r1"))
+	require.NoError(t, repo.DeleteIfUnbound(ctx, "HandleAAAAAAAAAAAAAA01", func(string) error { return nil }))
 
 	found, err := repo.GetActiveByContentHash(ctx, 7, "hash-a")
 	require.NoError(t, err)
 	require.Nil(t, found, "a soft-deleted resource must not be reused")
+	require.ErrorIs(t, repo.CreateBinding(ctx, &types.ResourceBinding{
+		ResourceID: "r1", TenantID: 7, OwnerType: types.ResourceOwnerKnowledge, OwnerID: "late",
+	}), gorm.ErrRecordNotFound)
+	count, err := repo.CountBindings(ctx, "r1")
+	require.NoError(t, err)
+	require.Zero(t, count)
 }
 
 // Rows registered before this lookup existed can share a hash. The choice has to

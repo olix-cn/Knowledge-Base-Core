@@ -41,6 +41,10 @@ func TestCreateChunks_PostgresPreservesEnabledStateAndReturnsSeqIDs(t *testing.T
 		}
 	}
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT .* FROM "knowledge_bases" .* FOR SHARE`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("kb"))
+	mock.ExpectQuery(`SELECT .* FROM "knowledges" .* FOR SHARE`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("faq"))
 	mock.ExpectQuery(`INSERT INTO "chunks" .*RETURNING "seq_id"`).WithArgs(args...).
 		WillReturnRows(sqlmock.NewRows([]string{"seq_id"}).AddRow(101).AddRow(102))
 	mock.ExpectCommit()

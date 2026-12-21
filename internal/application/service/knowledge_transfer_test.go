@@ -21,8 +21,6 @@ import (
 func transferFixture(t *testing.T, operation access.KBTransferOperation) *documentWriteFixture {
 	t.Helper()
 	f := newDocumentWriteFixture(t)
-	require.NoError(t, f.db.AutoMigrate(&types.Tenant{}))
-	require.NoError(t, f.db.Create(&types.Tenant{ID: 7, Name: "tenant", StorageUsed: 5}).Error)
 	require.NoError(
 		t,
 		f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Update("parse_status", types.ParseStatusCompleted).Error,
@@ -612,8 +610,6 @@ func TestLiteTransferProgressAdmissionRaceAndExpiry(t *testing.T) {
 func liteTransferFixture(t *testing.T, operation access.KBTransferOperation) *documentWriteFixture {
 	t.Helper()
 	f := newDocumentWriteFixture(t)
-	require.NoError(t, f.db.AutoMigrate(&types.Tenant{}))
-	require.NoError(t, f.db.Create(&types.Tenant{ID: 7, Name: "tenant", StorageUsed: 5}).Error)
 	require.NoError(
 		t,
 		f.db.Model(&types.Knowledge{}).Where("id = ?", "doc").Update("parse_status", types.ParseStatusCompleted).Error,
@@ -696,13 +692,6 @@ func TestLiteTransferHonorsSyncExecutorRetryMetadata(t *testing.T) {
 
 	// ProcessKBClone retry metadata parity in Lite mode (redisClient == nil).
 	cf := liteTransferFixture(t, access.KBTransferClone)
-	require.NoError(t, cf.db.AutoMigrate(&types.KnowledgeBase{}))
-	for _, kb := range []*types.KnowledgeBase{
-		{ID: "kb", TenantID: 7, Name: "src", Type: types.KnowledgeBaseTypeDocument},
-		{ID: "other", TenantID: 7, Name: "dst", Type: types.KnowledgeBaseTypeDocument},
-	} {
-		require.NoError(t, cf.db.Create(kb).Error)
-	}
 	cf.svc.kbService = NewKnowledgeBaseService(
 		repository.NewKnowledgeBaseRepository(cf.db), cf.repo, cf.chunkRepo,
 		nil, nil, nil, nil, cf.tenants, cf.files,

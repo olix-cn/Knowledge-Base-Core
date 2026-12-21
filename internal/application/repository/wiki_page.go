@@ -100,12 +100,7 @@ func (r *wikiPageRepository) wikiEmptyInLinksPredicate() string {
 
 // Create inserts a page only while its knowledge base is active.
 func (r *wikiPageRepository) Create(ctx context.Context, page *types.WikiPage) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := assertWikiKnowledgeBaseActive(tx, page); err != nil {
-			return err
-		}
-		return tx.Create(page).Error
-	})
+	return createInKnowledgeBase(r.db.WithContext(ctx), page.TenantID, page.KnowledgeBaseID, page)
 }
 
 // GetOrCreate inserts page, or returns the live page that already owns
@@ -131,12 +126,7 @@ func (r *wikiPageRepository) Create(ctx context.Context, page *types.WikiPage) e
 // (several wiki ingest test harnesses) do not have it — the statement
 // itself would fail even with no conflicting row.
 func (r *wikiPageRepository) GetOrCreate(ctx context.Context, page *types.WikiPage) (*types.WikiPage, bool, error) {
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := assertWikiKnowledgeBaseActive(tx, page); err != nil {
-			return err
-		}
-		return tx.Create(page).Error
-	})
+	err := r.Create(ctx, page)
 	if err == nil {
 		return page, true, nil
 	}
@@ -158,21 +148,6 @@ func isWikiPageUniqueViolation(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "duplicate") || strings.Contains(msg, "unique constraint")
-}
-
-// assertWikiKnowledgeBaseActive verifies the page's knowledge base still
-// exists for this tenant. An in-flight Wiki worker may finish after the
-// KB cleanup has run, so the check runs inside the write transaction
-// with a SHARE lock to serialize against the KB soft-delete.
-func assertWikiKnowledgeBaseActive(tx *gorm.DB, page *types.WikiPage) error {
-	var kb types.KnowledgeBase
-	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
-		Where("id = ? AND tenant_id = ?", page.KnowledgeBaseID, page.TenantID).
-		Take(&kb).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrKnowledgeBaseNotFound
-	}
-	return err
 }
 
 // Update updates an existing wiki page record with optimistic locking.
@@ -810,7 +785,7 @@ var ErrWikiFolderConflict = errors.New("wiki folder name conflict")
 var ErrWikiFolderNotEmpty = errors.New("wiki folder is not empty")
 
 func (r *wikiPageRepository) CreateFolder(ctx context.Context, folder *types.WikiFolder) error {
-	return r.db.WithContext(ctx).Create(folder).Error
+	return createInKnowledgeBase(r.db.WithContext(ctx), folder.TenantID, folder.KnowledgeBaseID, folder)
 }
 
 func (r *wikiPageRepository) GetFolderByID(ctx context.Context, kbID string, id string) (*types.WikiFolder, error) {
@@ -1694,7 +1669,7 @@ func (r *wikiPageRepository) CountOrphans(ctx context.Context, kbID string) (int
 }
 
 func (r *wikiPageRepository) CreateIssue(ctx context.Context, issue *types.WikiPageIssue) error {
-	return r.db.WithContext(ctx).Create(issue).Error
+	return createInKnowledgeBase(r.db.WithContext(ctx), issue.TenantID, issue.KnowledgeBaseID, issue)
 }
 
 func (r *wikiPageRepository) ListIssues(ctx context.Context, kbID string, slug string, status string) ([]*types.WikiPageIssue, error) {

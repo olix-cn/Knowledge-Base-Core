@@ -579,6 +579,14 @@ func (r *wikiPendingRepoForCleanupTest) Enqueue(context.Context, *types.TaskPend
 	return nil
 }
 
+func (r *wikiPendingRepoForCleanupTest) SaveClaimedPayload(context.Context, *types.TaskPendingOp) error {
+	return nil
+}
+
+func (r *wikiPendingRepoForCleanupTest) FinishClaim(context.Context, *types.TaskPendingOp, bool) error {
+	return nil
+}
+
 func (r *wikiPendingRepoForCleanupTest) PeekBatch(
 	context.Context,
 	string,

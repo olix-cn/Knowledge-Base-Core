@@ -22,9 +22,11 @@ type quotaChunkRepo struct {
 }
 
 func (r *quotaChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64, string) error {
-	if r.created {
-		r.deletesAfterCreated++
-	}
+	return nil
+}
+
+func (r *quotaChunkRepo) DeleteChunks(_ context.Context, _ uint64, ids []string) error {
+	r.deletesAfterCreated += len(ids)
 	return nil
 }
 

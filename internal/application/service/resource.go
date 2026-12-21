@@ -20,6 +20,8 @@ import (
 
 const defaultResourceGrantTTL = 2 * time.Hour
 
+var errResourceNotFound = errors.New("resource not found")
+
 type resourceCatalog struct {
 	repo          interfaces.ResourceRepository
 	storage       interfaces.StorageBackendRepository
@@ -169,7 +171,7 @@ func (s *resourceCatalog) Resolve(ctx context.Context, reference string) (*types
 		return nil, err
 	}
 	if resource == nil {
-		return nil, fmt.Errorf("resource not found")
+		return nil, errResourceNotFound
 	}
 	return resource, nil
 }
@@ -228,10 +230,8 @@ func (s *resourceCatalog) IsReferencedByKnowledgeBase(
 
 // Release implements interfaces.ResourceCatalog.
 //
-// Unbinding and counting are deliberately not a single transaction. A racing
-// bind that lands between them makes the count too high, which keeps a live
-// file — the safe direction. The opposite ordering could delete bytes another
-// owner had just claimed.
+// This count lets callers skip storage resolution for shared files.
+// DeleteIfUnbound checks again under a lock before deleting the bytes.
 func (s *resourceCatalog) Release(
 	ctx context.Context, reference, ownerType, ownerID string,
 ) (int64, error) {
@@ -256,6 +256,20 @@ func (s *resourceCatalog) Release(
 func (s *resourceCatalog) ListReferencesByOwner(
 	ctx context.Context, ownerType string, ownerIDs ...string,
 ) ([]string, error) {
+	return s.listOwnerFiles(ctx, ownerType, ownerIDs, []string{
+		types.ResourceRelationAttachment, types.ResourceRelationExtractedImage,
+	})
+}
+
+func (s *resourceCatalog) ListKnowledgeFiles(ctx context.Context, knowledgeID string) ([]string, error) {
+	return s.listOwnerFiles(ctx, types.ResourceOwnerKnowledge, []string{knowledgeID}, []string{
+		types.ResourceRelationAttachment, types.ResourceRelationExtractedImage, types.ResourceRelationSourceFile,
+	})
+}
+
+func (s *resourceCatalog) listOwnerFiles(
+	ctx context.Context, ownerType string, ownerIDs, relations []string,
+) ([]string, error) {
 	ids := make([]string, 0, len(ownerIDs))
 	for _, id := range ownerIDs {
 		if strings.TrimSpace(id) != "" {
@@ -265,10 +279,7 @@ func (s *resourceCatalog) ListReferencesByOwner(
 	if strings.TrimSpace(ownerType) == "" || len(ids) == 0 {
 		return nil, nil
 	}
-	handles, err := s.repo.ListHandlesByOwner(ctx, ownerType, ids, []string{
-		types.ResourceRelationAttachment,
-		types.ResourceRelationExtractedImage,
-	})
+	handles, err := s.repo.ListHandlesByOwner(ctx, ownerType, ids, relations)
 	if err != nil {
 		return nil, err
 	}
@@ -285,12 +296,12 @@ func (s *resourceCatalog) ListReferencesByOwner(
 	return refs, nil
 }
 
-func (s *resourceCatalog) MarkDeleted(ctx context.Context, reference string) error {
-	resource, err := s.Resolve(ctx, reference)
-	if err != nil {
-		return err
+func (s *resourceCatalog) DeleteIfUnbound(ctx context.Context, reference string, remove func(string) error) error {
+	handle, ok := types.ParseResourcePath(reference)
+	if !ok {
+		return fmt.Errorf("invalid resource reference")
 	}
-	return s.repo.MarkDeleted(ctx, resource.ID)
+	return s.repo.DeleteIfUnbound(ctx, handle, remove)
 }
 
 func (s *resourceCatalog) CreateAccessGrant(ctx context.Context, reference string, ttl time.Duration) (string, error) {

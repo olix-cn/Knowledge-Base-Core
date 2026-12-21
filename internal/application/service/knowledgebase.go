@@ -36,10 +36,12 @@ const kbTaskCleanupTimeout = 5 * time.Second
 // after MaxRetry was exhausted (see issue #4288).
 const kbWikiCleanupTimeout = 2 * time.Minute
 
-// kbDeleteTaskMaxRetry is the asynq retry budget for the KB delete task,
-// mirrored here so the defer can detect the final attempt and escalate
-// logging when the task is about to land in the dead letter queue.
-const kbDeleteTaskMaxRetry = 3
+const (
+	kbDeleteTaskMaxRetry = 3
+	kbDeleteTaskTimeout  = 2 * time.Hour
+	kbDeleteClaimTTL     = kbDeleteTaskTimeout + kbWikiCleanupTimeout + kbTaskCleanupTimeout
+	kbDeleteBlockedOp    = "blocked"
+)
 
 // knowledgeBaseService implements the knowledge base service interface
 type knowledgeBaseService struct {
@@ -808,40 +810,23 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 
 	logger.Infof(ctx, "Deleting knowledge base, ID: %s", id)
 
-	// Get tenant ID from context
-	tenantID := types.MustTenantIDFromContext(ctx)
-	tenantInfo, _ := types.TenantInfoFromContext(ctx)
-
-	// Load the KB before soft-delete so we can snapshot its VectorStoreID
-	// into the async cleanup payload. GORM's soft-delete filter hides the
-	// row from subsequent reads, so this read must happen first.
-	kb, err := s.repo.GetKnowledgeBaseByID(ctx, id)
+	tenantID, _ := types.TenantIDFromContext(ctx)
+	tenantInfo, ok := types.TenantInfoFromContext(ctx)
+	if !ok || tenantID == 0 || tenantInfo.ID != tenantID {
+		return ErrInvalidTenantID
+	}
+	kb, err := s.repo.GetKnowledgeBaseByIDAndTenant(ctx, id, tenantID)
 	if err != nil {
-		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"knowledge_base_id": id,
-		})
 		return err
 	}
-	var vectorStoreIDSnapshot *string
-	if kb != nil {
-		vectorStoreIDSnapshot = kb.VectorStoreID
-	}
-
-	// Step 1: Delete the knowledge base record first (mark as deleted)
-	logger.Infof(ctx, "Deleting knowledge base from database")
-	err = s.repo.DeleteKnowledgeBase(ctx, id)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"knowledge_base_id": id,
-		})
+	if err := s.repo.DeleteKnowledgeBase(ctx, types.KBDeletePayload{
+		TenantID: tenantID, KnowledgeBaseID: id,
+		EffectiveEngines: tenantInfo.GetEffectiveEngines(), VectorStoreID: kb.VectorStoreID,
+	}); err != nil {
 		return err
-	}
-	deletedName := ""
-	if kb != nil {
-		deletedName = kb.Name
 	}
 	recordKBActivity(ctx, s.audit, tenantID, id, types.AuditActionKBDeleted,
-		"knowledge_base", id, types.AuditOutcomeSuccess, map[string]any{"name": deletedName})
+		"knowledge_base", id, types.AuditOutcomeSuccess, map[string]any{"name": kb.Name})
 
 	// Stop both ephemeral queue work and durable wiki operations that target
 	// the now-deleted KB. ProcessKBDelete repeats this with document IDs and
@@ -854,60 +839,88 @@ func (s *knowledgeBaseService) DeleteKnowledgeBase(ctx context.Context, id strin
 	kbCleanupCtx, cancelKBCleanup := context.WithTimeout(
 		context.WithoutCancel(ctx), kbTaskCleanupTimeout,
 	)
-	s.cleanupTasksForKnowledgeBase(kbCleanupCtx, id, nil)
+	_ = s.cleanupTasksForKnowledgeBase(kbCleanupCtx, id, nil)
 	cancelKBCleanup()
 
-	// Step 1b: Remove all organization shares for this KB so org settings no longer show them
+	// Hide shares immediately. The worker repeats this if the request was interrupted.
 	if s.shareRepo != nil {
-		if delErr := s.shareRepo.DeleteByKnowledgeBaseID(ctx, id); delErr != nil {
-			logger.Warnf(ctx, "Failed to delete KB shares for knowledge base %s: %v", id, delErr)
+		if err := s.shareRepo.DeleteByKnowledgeBaseID(ctx, id); err != nil {
+			logger.Warnf(ctx, "Failed to remove KB shares for %s: %v", id, err)
 		}
 	}
-
-	// Step 2: Enqueue async task for heavy cleanup operations
-	payload := types.KBDeletePayload{
-		TenantID:         tenantID,
-		KnowledgeBaseID:  id,
-		EffectiveEngines: tenantInfo.GetEffectiveEngines(),
-		VectorStoreID:    vectorStoreIDSnapshot, // snapshot taken before soft-delete
-	}
-
-	payloadBytes, err := json.Marshal(payload)
-	if err != nil {
-		logger.Warnf(ctx, "Failed to marshal KB delete payload: %v", err)
-		// Don't fail the request, the KB record is already deleted
-		return nil
-	}
-
-	task := asynq.NewTask(types.TypeKBDelete, payloadBytes,
-		asynq.Queue(types.QueueMaintenance), asynq.MaxRetry(kbDeleteTaskMaxRetry), asynq.Timeout(2*time.Hour))
-	info, err := s.asynqClient.Enqueue(task)
-	if err != nil {
-		logger.Warnf(ctx, "Failed to enqueue KB delete task: %v", err)
-		// Don't fail the request, the KB record is already deleted
-		return nil
-	}
-
-	logger.Infof(ctx, "KB delete task enqueued: %s, knowledge base ID: %s", info.ID, id)
-	logger.Infof(ctx, "Knowledge base deleted successfully, ID: %s", id)
+	enqueueKBDelete(ctx, s.asynqClient, tenantID, id)
 	return nil
 }
 
-// ProcessKBDelete handles async knowledge base deletion task
-// This method performs heavy cleanup operations: deleting embeddings, chunks, and files
-func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Task) (err error) {
-	var payload types.KBDeletePayload
-	if unmarshalErr := json.Unmarshal(t.Payload(), &payload); unmarshalErr != nil {
-		logger.Errorf(ctx, "Failed to unmarshal KB delete payload: %v", unmarshalErr)
-		return unmarshalErr
+// The queue carries only a wake-up signal. The database owns the deletion
+// snapshot, including any resources discovered by a previous attempt.
+func enqueueKBDelete(ctx context.Context, queue interfaces.TaskEnqueuer, tenantID uint64, kbID string) {
+	data, err := json.Marshal(types.KBDeletePayload{TenantID: tenantID, KnowledgeBaseID: kbID})
+	if err == nil {
+		_, err = queue.Enqueue(asynq.NewTask(types.TypeKBDelete, data,
+			asynq.Queue(types.QueueMaintenance), asynq.MaxRetry(kbDeleteTaskMaxRetry),
+			asynq.Timeout(kbDeleteTaskTimeout), asynq.Unique(10*time.Minute)))
 	}
+	if err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
+		logger.Warnf(ctx, "KB %s cleanup is persisted; housekeeping will retry enqueue: %v", kbID, err)
+	}
+}
 
+func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Task) (err error) {
+	var trigger types.KBDeletePayload
+	if err := json.Unmarshal(t.Payload(), &trigger); err != nil {
+		return err
+	}
+	ops, err := s.taskPendingRepo.ClaimBatch(ctx, types.TypeKBDelete, types.TaskScopeDeletedKB,
+		trigger.KnowledgeBaseID, 1, time.Now().Add(-kbDeleteClaimTTL))
+	if err != nil || len(ops) == 0 {
+		return err // Another worker owns the job or already finished it.
+	}
+	op := ops[0]
+	completed := false
+	defer func() {
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kbTaskCleanupTimeout)
+		defer cancel()
+		if finishErr := s.taskPendingRepo.FinishClaim(finishCtx, op, completed); finishErr != nil {
+			err = errors.Join(err, fmt.Errorf("finish KB cleanup claim %d: %w", op.ID, finishErr))
+		}
+	}()
+	if op.Op == kbDeleteBlockedOp {
+		return nil
+	}
+	if op.TenantID != trigger.TenantID || op.ScopeID != trigger.KnowledgeBaseID {
+		return fmt.Errorf("KB cleanup ownership mismatch: %w", asynq.SkipRetry)
+	}
+	var payload types.KBDeletePayload
+	if decodeErr := json.Unmarshal(op.Payload, &payload); decodeErr != nil {
+		err = fmt.Errorf("invalid KB cleanup payload: %v: %w", decodeErr, asynq.SkipRetry)
+	} else if payload.TenantID != op.TenantID || payload.KnowledgeBaseID != op.ScopeID {
+		err = fmt.Errorf("KB cleanup snapshot mismatch: %w", asynq.SkipRetry)
+	} else {
+		err = s.cleanupDeletedKnowledgeBase(ctx, payload, op)
+	}
+	completed = err == nil
+	if err != nil {
+		op.FailCount++
+		if errors.Is(err, asynq.SkipRetry) {
+			// Keep the snapshot for operator recovery without rearming a
+			// permanently invalid binding on every sweep.
+			op.Op = kbDeleteBlockedOp
+			logger.Errorf(ctx, "KB cleanup %d blocked for KB %s: %v", op.ID, op.ScopeID, err)
+		}
+	}
+	return err
+}
+
+func (s *knowledgeBaseService) cleanupDeletedKnowledgeBase(
+	ctx context.Context, payload types.KBDeletePayload, op *types.TaskPendingOp,
+) (err error) {
 	tenantID := payload.TenantID
 	kbID := payload.KnowledgeBaseID
 	var knowledgeIDs []string
 
 	// Set tenant context for downstream services
-	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
+	ctx = types.WithExecutionTenant(ctx, tenantID)
 	defer func() {
 		// Wiki rows are independent of the vector engine. Run this on every
 		// return path — including SkipRetry — with its own timeout so a slow
@@ -921,37 +934,27 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 		wikiCtx, cancelWiki := context.WithTimeout(context.WithoutCancel(ctx), kbWikiCleanupTimeout)
 		wikiErr := s.cleanupWikiForKnowledgeBase(wikiCtx, tenantID, kbID)
 		cancelWiki()
-		if wikiErr != nil {
-			if retryCount, _ := asynq.GetRetryCount(ctx); retryCount >= kbDeleteTaskMaxRetry {
-				// Retries are exhausted; the returned error sends this task
-				// to the dead letter queue. Log at ERROR so the residual wiki
-				// rows are visible to operators instead of silently orphaned.
-				logger.Errorf(ctx,
-					"Wiki cleanup for KB %s failed on final retry (attempt %d): %v. "+
-						"Wiki pages/folders/revisions/issues may be orphaned — manual cleanup required.",
-					kbID, retryCount+1, wikiErr)
-			} else {
-				logger.Warnf(ctx, "Failed to clean wiki data for KB %s: %v", kbID, wikiErr)
-			}
-			// SkipRetry would otherwise drop the task while wiki orphans
-			// remain. Promote the wiki error so asynq retries; a later
-			// attempt that succeeds at wiki cleanup can still SkipRetry.
-			if err == nil || errors.Is(err, asynq.SkipRetry) {
-				err = wikiErr
-			}
-		} else if err == nil {
-			logger.Infof(ctx, "KB delete task completed successfully, knowledge base ID: %s", kbID)
-		}
-
 		// Workers may enqueue downstream work while the delete task performs
 		// heavy storage cleanup. A detached, bounded final scrub runs on every
 		// return path, including retryable failures and cancellation.
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), kbTaskCleanupTimeout)
 		defer cancel()
-		s.cleanupTasksForKnowledgeBase(cleanupCtx, kbID, knowledgeIDs)
+		pendingErr := s.cleanupTasksForKnowledgeBase(cleanupCtx, kbID, knowledgeIDs)
+		// Independent SQL cleanup must succeed before blocking on a permanent
+		// vector store error, or acknowledging a successful deletion.
+		cleanupErr := errors.Join(wikiErr, pendingErr)
+		if cleanupErr != nil && (err == nil || errors.Is(err, asynq.SkipRetry)) {
+			err = cleanupErr
+		}
 	}()
 
 	logger.Infof(ctx, "Processing KB delete task for knowledge base: %s", kbID)
+
+	if s.shareRepo != nil {
+		if err := s.shareRepo.DeleteByKnowledgeBaseID(ctx, kbID); err != nil {
+			return fmt.Errorf("delete shares for KB %s: %w", kbID, err)
+		}
+	}
 
 	// Step 1: Get all knowledge entries in this knowledge base
 	logger.Infof(ctx, "Fetching all knowledge entries in knowledge base, ID: %s", kbID)
@@ -971,104 +974,62 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 	// Repeat the best-effort queue scrub with document IDs. Some batch tasks
 	// only carry knowledge_id(s), and active work from the first pass may have
 	// enqueued another downstream task before cancellation reached it.
-	s.cleanupTasksForKnowledgeBase(ctx, kbID, knowledgeIDs)
+	_ = s.cleanupTasksForKnowledgeBase(ctx, kbID, knowledgeIDs)
 
 	// Step 2: Delete all knowledge entries and their resources
 	if len(knowledgeList) > 0 {
 		logger.Infof(ctx, "Deleting all knowledge entries and their resources")
 
-		// Delete embeddings from vector store.
-		// Resolve the engine via the factory, using the VectorStoreID captured
-		// at enqueue time (may be nil → falls back to payload.EffectiveEngines).
-		// If the payload references a store no longer owned/registered
-		// (e.g. tampered queue entry or a store that was deleted while the
-		// task sat in the queue), the factory returns a sentinel and we
-		// SkipRetry to avoid burning retries on an unrecoverable situation.
-		logger.Infof(ctx, "Deleting embeddings from vector store")
-		retrieveEngine, err := retriever.CreateRetrieveEngineFromPayload(
-			ctx,
-			s.retrieveEngine,
-			s.ownership,
-			payload.TenantID,
-			payload.EffectiveEngines,
-			payload.VectorStoreID,
-		)
-		if errors.Is(err, retriever.ErrVectorStoreForbidden) ||
-			errors.Is(err, retriever.ErrVectorStoreNotFound) {
-			logger.Errorf(ctx, "KB delete task aborted: %v (tenant=%d, kb=%s)", err, payload.TenantID, payload.KnowledgeBaseID)
-			return asynq.SkipRetry
-		}
-		if err != nil {
-			// Transient failures — store temporarily unavailable, request
-			// cancellation during resolution, or other retryable errors —
-			// must not fall through and report success while embeddings remain.
-			logger.Errorf(ctx, "KB delete task deferred: %v (tenant=%d, kb=%s)", err, payload.TenantID, payload.KnowledgeBaseID)
-			return err
-		} else {
-			// Group knowledge by embedding model and type
-			type groupKey struct {
-				EmbeddingModelID string
-				Type             string
+		// Wiki-only documents never wrote embeddings and need no vector store.
+		var retrieveEngine *retriever.CompositeRetrieveEngine
+		for _, group := range buildKnowledgeVectorDeleteGroups(knowledgeList, nil) {
+			if strings.TrimSpace(group.EmbeddingModelID) == "" {
+				continue
 			}
-			embeddingGroups := make(map[groupKey][]string)
-			for _, knowledge := range knowledgeList {
-				key := groupKey{EmbeddingModelID: knowledge.EmbeddingModelID, Type: knowledge.Type}
-				embeddingGroups[key] = append(embeddingGroups[key], knowledge.ID)
-			}
-
-			for key, knowledgeGroup := range embeddingGroups {
-				embeddingModel, err := s.modelService.GetEmbeddingModel(ctx, key.EmbeddingModelID)
+			if retrieveEngine == nil {
+				retrieveEngine, err = retriever.CreateRetrieveEngineFromPayload(
+					ctx, s.retrieveEngine, s.ownership, tenantID, payload.EffectiveEngines, payload.VectorStoreID)
+				if errors.Is(err, retriever.ErrVectorStoreForbidden) || errors.Is(err, retriever.ErrVectorStoreNotFound) {
+					return fmt.Errorf("resolve vector store for KB %s: %v: %w", kbID, err, asynq.SkipRetry)
+				}
 				if err != nil {
-					logger.Warnf(ctx, "Failed to get embedding model %s: %v", key.EmbeddingModelID, err)
-					continue
-				}
-				if err := retrieveEngine.DeleteByKnowledgeIDList(ctx, knowledgeGroup, embeddingModel.GetDimensions(), key.Type); err != nil {
-					logger.Warnf(ctx, "Failed to delete embeddings for model %s: %v", key.EmbeddingModelID, err)
+					return err
 				}
 			}
-		}
-
-		// Collect image URLs before chunks are deleted
-		chunkImageInfos, imgErr := s.chunkRepo.ListImageInfoByKnowledgeIDs(ctx, tenantID, knowledgeIDs)
-		if imgErr != nil {
-			logger.Warnf(ctx, "Failed to collect image URLs for KB delete: %v", imgErr)
-		}
-		var imageInfoStrs []string
-		for _, ci := range chunkImageInfos {
-			imageInfoStrs = append(imageInfoStrs, ci.ImageInfo)
-		}
-		imageURLs := mergeKnowledgeReleaseURLs(
-			ctx, s.resourceCatalog, knowledgeIDs, collectImageURLs(ctx, imageInfoStrs))
-
-		// Delete all chunks
-		logger.Infof(ctx, "Deleting all chunks in knowledge base")
-		for _, knowledgeID := range knowledgeIDs {
-			if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, tenantID, knowledgeID); err != nil {
-				logger.Warnf(ctx, "Failed to delete chunks for knowledge %s: %v", knowledgeID, err)
+			model, err := s.modelService.GetEmbeddingModel(ctx, group.EmbeddingModelID)
+			if err != nil {
+				return fmt.Errorf("resolve embedding model %s: %w", group.EmbeddingModelID, err)
+			}
+			if err := retrieveEngine.DeleteByKnowledgeIDList(ctx, group.KnowledgeIDs, model.GetDimensions(), group.Type); err != nil {
+				return fmt.Errorf("delete embeddings for KB %s: %w", kbID, err)
 			}
 		}
 
-		// Delete physical files, extracted images, and adjust storage
-		logger.Infof(ctx, "Deleting physical files and extracted images")
-		storageAdjust := int64(0)
-		for _, knowledge := range knowledgeList {
-			if knowledge.FilePath != "" {
-				if err := s.fileSvc.DeleteFile(ctx, knowledge.FilePath); err != nil {
-					logger.Warnf(ctx, "Failed to delete file %s: %v", knowledge.FilePath, err)
-				}
-			}
-			storageAdjust -= knowledge.StorageSize
+		if err := s.checkpointKBFiles(ctx, &payload, op, knowledgeList, knowledgeIDs); err != nil {
+			return fmt.Errorf("record files for KB %s: %w", kbID, err)
 		}
-		deleteExtractedImages(ctx, s.fileSvc, knowledgeResourceOwners(s.resourceCatalog, knowledgeIDs...), imageURLs)
-		if storageAdjust != 0 {
-			if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantID, storageAdjust); err != nil {
-				logger.Warnf(ctx, "Failed to adjust tenant storage: %v", err)
+	}
+
+	// A concurrent document delete may have removed the row since the last
+	// attempt. Its checkpoint still owns any unfinished file cleanup.
+	cleanup := knowledgeFileCleanup{tenantID: tenantID, catalog: s.resourceCatalog, tenants: s.tenantRepo, resolver: s.storageResolver}
+	for id, paths := range payload.Files {
+		for _, path := range paths {
+			if err := cleanup.remove(ctx, s.fileSvc, id, path); err != nil {
+				return fmt.Errorf("delete file for knowledge %s: %w", id, err)
+			}
+		}
+	}
+	if len(knowledgeIDs) > 0 {
+		for _, id := range knowledgeIDs {
+			if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, tenantID, id); err != nil {
+				return fmt.Errorf("delete chunks for knowledge %s: %w", id, err)
 			}
 		}
 
-		// Delete all knowledge entries from database
+		// Delete documents and release their storage charge atomically.
 		logger.Infof(ctx, "Deleting knowledge entries from database")
-		if err := s.kgRepo.DeleteKnowledgeList(ctx, tenantID, knowledgeIDs); err != nil {
+		if err := s.kgRepo.DeleteKnowledgeList(ctx, tenantID, knowledgeIDs, nil); err != nil {
 			logger.ErrorWithFields(ctx, err, map[string]interface{}{
 				"knowledge_base_id": kbID,
 			})
@@ -1078,6 +1039,31 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 
 	logger.Infof(ctx, "KB resource cleanup finished, knowledge base ID: %s", kbID)
 	return nil
+}
+
+// A cancelled replacement can leave a source file known only to the catalog.
+// Save the full list before releasing any bindings, and retain the owner so
+// shared files only need one release per actual reference.
+func (s *knowledgeBaseService) checkpointKBFiles(
+	ctx context.Context, payload *types.KBDeletePayload, op *types.TaskPendingOp,
+	documents []*types.Knowledge, ids []string,
+) error {
+	infos, err := s.chunkRepo.ListImageInfoByKnowledgeIDs(ctx, payload.TenantID, ids)
+	if err != nil {
+		return err
+	}
+	if payload.Files == nil {
+		payload.Files = make(map[string][]string)
+	}
+	changed, err := collectKnowledgeFiles(ctx, s.resourceCatalog, documents, infos, payload.Files)
+	if err != nil || !changed {
+		return err
+	}
+	op.Payload, err = json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return s.taskPendingRepo.SaveClaimedPayload(ctx, op)
 }
 
 // cleanupWikiForKnowledgeBase removes wiki pages, folders, revisions, and
@@ -1139,20 +1125,22 @@ func (s *knowledgeBaseService) cleanupTasksForKnowledgeBase(
 	ctx context.Context,
 	kbID string,
 	knowledgeIDs []string,
-) {
+) error {
 	if kbID == "" {
-		return
+		return nil
 	}
+	var err error
 	cleaner, ok := s.taskPendingRepo.(interfaces.TaskPendingOpsScopeCleaner)
 	if ok {
 		// Clear durable work before scanning Redis. A large or degraded queue
 		// must not consume the caller's entire deadline and starve the database
 		// fence that prevents startup recovery from reviving this KB.
-		if err := cleaner.DeleteByScope(ctx, types.TaskScopeKnowledgeBase, kbID); err != nil {
+		if err = cleaner.DeleteByScope(ctx, types.TaskScopeKnowledgeBase, kbID); err != nil {
 			logger.Warnf(ctx, "Failed to clear durable tasks for deleted KB %s: %v", kbID, err)
 		}
 	}
 	s.cancelTasksForKnowledgeBase(ctx, kbID, knowledgeIDs)
+	return err
 }
 
 // SetEmbeddingModel sets the embedding model for a knowledge base

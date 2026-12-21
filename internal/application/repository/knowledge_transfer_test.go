@@ -10,6 +10,10 @@ import (
 
 func TestTransferCheckpointReturnsStoredTimestampPrecision(t *testing.T) {
 	db := setupKnowledgeTestDB(t)
+	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	for _, id := range []string{"source", "target"} {
+		require.NoError(t, db.Create(&types.KnowledgeBase{ID: id, TenantID: 7}).Error)
+	}
 	// Emulate a database that stores fewer fractional digits than time.Now.
 	require.NoError(t, db.Exec(`CREATE TRIGGER truncate_checkpoint_time AFTER UPDATE ON knowledges
         BEGIN UPDATE knowledges SET updated_at = strftime('%Y-%m-%d %H:%M:%S', NEW.updated_at) || '+00:00'
@@ -27,4 +31,6 @@ func TestTransferCheckpointReturnsStoredTimestampPrecision(t *testing.T) {
 	final.KnowledgeBaseID = "target"
 	final.ParseStatus = types.ParseStatusCompleted
 	require.NoError(t, repo.UpdateKnowledgeForTransfer(context.Background(), &after, &final))
+	require.NoError(t, db.Where("id = ?", "source").Delete(&types.KnowledgeBase{}).Error)
+	require.ErrorIs(t, repo.UpdateKnowledgeForTransfer(t.Context(), &final, &after), ErrKnowledgeBaseNotFound)
 }

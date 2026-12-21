@@ -77,8 +77,12 @@ func (s *stubResourceCatalog) ListReferencesByOwner(context.Context, string, ...
 	return nil, nil
 }
 
-func (s *stubResourceCatalog) MarkDeleted(context.Context, string) error {
-	panic("unexpected MarkDeleted")
+func (s *stubResourceCatalog) ListKnowledgeFiles(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
+func (s *stubResourceCatalog) DeleteIfUnbound(context.Context, string, func(string) error) error {
+	panic("unexpected DeleteIfUnbound")
 }
 
 func (s *stubResourceCatalog) CreateAccessGrant(context.Context, string, time.Duration) (string, error) {

@@ -54,6 +54,13 @@ type TaskPendingOpsRepository interface {
 	// pool (otherwise it stays claimed until staleBefore elapses).
 	ClaimBatch(ctx context.Context, taskType, scope, scopeID string, limit int, staleBefore time.Time) ([]*types.TaskPendingOp, error)
 
+	// SaveClaimedPayload checkpoints a job before destructive work removes its inputs.
+	SaveClaimedPayload(ctx context.Context, op *types.TaskPendingOp) error
+
+	// FinishClaim removes a completed job or releases it with its updated op
+	// and failure count. An expired worker cannot modify a newer claim.
+	FinishClaim(ctx context.Context, op *types.TaskPendingOp, completed bool) error
+
 	// ReleaseByIDs clears claimed_at (back to NULL) for the given rows so
 	// a claimed-but-not-consumed row becomes immediately eligible for the
 	// next ClaimBatch. No-op for empty input. Used by the wiki retry path

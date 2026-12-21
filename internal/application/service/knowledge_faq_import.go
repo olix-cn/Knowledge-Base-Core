@@ -2093,23 +2093,18 @@ func (s *knowledgeService) indexFAQChunks(ctx context.Context,
 	logger.Debugf(ctx, "indexFAQChunks: batch indexed %d index info entries in %v (avg: %v per entry)",
 		len(indexInfo), batchIndexDuration, avgPerEntry)
 
-	if adjustStorage && size > 0 {
-		adjustStartTime := time.Now()
-		if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, size); err == nil {
-			tenantInfo.StorageUsed += size
-		}
-		knowledge.StorageSize += size
-		adjustDuration := time.Since(adjustStartTime)
-		if adjustDuration > 50*time.Millisecond {
-			logger.Debugf(ctx, "indexFAQChunks: adjusted storage in %v", adjustDuration)
-		}
-	}
-
 	updateStartTime := time.Now()
+	previousSize := knowledge.StorageSize
+	knowledge.StorageSize += size
 	now := time.Now()
 	knowledge.UpdatedAt = now
 	knowledge.ProcessedAt = &now
-	err = s.repo.UpdateKnowledge(ctx, knowledge)
+	err = s.saveIndexedKnowledge(ctx, tenantInfo, knowledge, previousSize)
+	var quotaErr *types.StorageQuotaExceededError
+	if errors.Is(err, repository.ErrKnowledgeBaseNotFound) || errors.Is(err, repository.ErrKnowledgeNotFound) ||
+		errors.As(err, &quotaErr) || errors.Is(err, repository.ErrChunkRevisionConflict) {
+		s.removeVersionVectors(ctx, retrieveEngine, embeddingModel, kb, knowledge.ID, chunkIDs)
+	}
 	updateDuration := time.Since(updateStartTime)
 	if updateDuration > 50*time.Millisecond {
 		logger.Debugf(ctx, "indexFAQChunks: updated knowledge in %v", updateDuration)
@@ -2162,21 +2157,10 @@ func (s *knowledgeService) deleteFAQChunkVectors(ctx context.Context,
 	if err := retrieveEngine.DeleteByChunkIDList(ctx, chunkIDs, embeddingModel.GetDimensions(), types.KnowledgeTypeFAQ); err != nil {
 		return err
 	}
-	if size > 0 {
-		if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, -size); err == nil {
-			tenantInfo.StorageUsed -= size
-			if tenantInfo.StorageUsed < 0 {
-				tenantInfo.StorageUsed = 0
-			}
-		}
-		if knowledge.StorageSize >= size {
-			knowledge.StorageSize -= size
-		} else {
-			knowledge.StorageSize = 0
-		}
-	}
+	previousSize := knowledge.StorageSize
+	knowledge.StorageSize = max(int64(0), previousSize-size)
 	knowledge.UpdatedAt = time.Now()
-	return s.repo.UpdateKnowledge(ctx, knowledge)
+	return s.saveIndexedKnowledge(ctx, tenantInfo, knowledge, previousSize)
 }
 
 func (s *knowledgeService) publishFAQReplacement(ctx context.Context, kb *types.KnowledgeBase, k *types.Knowledge,
@@ -2189,7 +2173,7 @@ func (s *knowledgeService) publishFAQReplacement(ctx context.Context, kb *types.
 	size := k.StorageSize
 	var oldIDs, newIDs []string
 	defer func() {
-		removeVersionVectors(ctx, engine, model, types.KnowledgeTypeFAQ, newIDs)
+		s.removeVersionVectors(ctx, engine, model, kb, k.ID, newIDs)
 	}()
 	for _, group := range []struct {
 		rows []*types.Chunk

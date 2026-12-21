@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -215,17 +216,18 @@ func (s *resourceCatalogFileService) GetFileURL(ctx context.Context, filePath st
 }
 
 func (s *resourceCatalogFileService) DeleteFile(ctx context.Context, filePath string) error {
-	physical, isResource, err := s.resolve(ctx, filePath)
-	if err != nil {
+	if _, registered := types.ParseResourcePath(filePath); !registered {
+		return s.inner.DeleteFile(ctx, filePath)
+	}
+	// SaveBytes may have reused an image that another owner still needs,
+	// even when this caller is rolling back an upload it never bound.
+	return s.catalog.DeleteIfUnbound(ctx, filePath, func(physical string) error {
+		err := s.inner.DeleteFile(ctx, physical)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // A previous attempt removed the bytes before losing its commit.
+		}
 		return err
-	}
-	if err := s.inner.DeleteFile(ctx, physical); err != nil {
-		return err
-	}
-	if isResource {
-		return s.catalog.MarkDeleted(ctx, filePath)
-	}
-	return nil
+	})
 }
 
 func (s *resourceCatalogFileService) CopyFile(

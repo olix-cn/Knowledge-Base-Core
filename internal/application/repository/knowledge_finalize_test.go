@@ -79,10 +79,13 @@ func setupKnowledgeTestDB(t *testing.T) *gorm.DB {
 func insertProcessingKnowledge(t *testing.T, db *gorm.DB) string {
 	t.Helper()
 	id := uuid.New().String()
+	kb := makeKB(nil)
+	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	require.NoError(t, db.Create(kb).Error)
 	require.NoError(t, db.Exec(`
 		INSERT INTO knowledges (id, tenant_id, knowledge_base_id, type, title, source, parse_status, pending_subtasks_count)
 		VALUES (?, 1, ?, 'document', 'finalize-test', 'manual', 'processing', 0)
-	`, id, uuid.New().String()).Error)
+	`, id, kb.ID).Error)
 	return id
 }
 
@@ -400,6 +403,29 @@ func TestUpdateKnowledge_PendingCounterOmittedOnReset(t *testing.T) {
 	require.NoError(t, repo.UpdateKnowledgeColumn(ctx, id, "pending_subtasks_count", 0))
 	_, count = reloadKnowledgeRow(t, db, id)
 	assert.Equal(t, 0, count)
+}
+
+func TestLateParseWritesCannotReopenDeletingDocument(t *testing.T) {
+	db := setupKnowledgeTestDB(t)
+	repo := NewKnowledgeRepository(db)
+	ctx := t.Context()
+	id := insertProcessingKnowledge(t, db)
+	require.NoError(t, repo.UpdateKnowledgeColumn(ctx, id, "parse_status", types.ParseStatusDeleting))
+	doc, err := repo.GetKnowledgeByID(ctx, 1, id)
+	require.NoError(t, err)
+	values := map[string]any{"parse_status": types.ParseStatusCancelled, "error_message": "cancelled"}
+	require.ErrorIs(t, repo.UpdateKnowledgeColumns(ctx, id, values), ErrKnowledgeNotFound)
+	require.ErrorIs(t, repo.UpdateKnowledgeColumn(ctx, id, "parse_status", types.ParseStatusFailed), ErrKnowledgeNotFound)
+	updated, err := repo.UpdateSourceVersion(ctx, doc, values)
+	require.ErrorIs(t, err, ErrKnowledgeNotFound)
+	require.False(t, updated)
+	require.ErrorIs(t, repo.PublishChunks(ctx, doc, values, nil, nil, 0), ErrKnowledgeNotFound)
+	failed := *doc
+	failed.ParseStatus = types.ParseStatusFailed
+	require.ErrorIs(t, repo.UpdateKnowledgeForTransfer(ctx, doc, &failed), ErrKnowledgeNotFound)
+	status, _ := reloadKnowledgeRow(t, db, id)
+	require.Equal(t, types.ParseStatusDeleting, status)
+	require.Empty(t, reloadKnowledgeErrorMessage(t, db, id))
 }
 
 func TestUpdateActiveDeletingKnowledgeColumns_GuardsStateAndSoftDelete(t *testing.T) {

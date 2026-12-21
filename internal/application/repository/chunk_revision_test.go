@@ -16,7 +16,9 @@ import (
 func TestSaveChunkRevisionIsAtomicAndOptimistic(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&types.Chunk{}, &types.ChunkRevision{}))
+	require.NoError(t, db.AutoMigrate(&types.KnowledgeBase{}, &types.Knowledge{}, &types.Chunk{}, &types.ChunkRevision{}))
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 1}).Error)
+	require.NoError(t, db.Create(&types.Knowledge{ID: "knowledge", KnowledgeBaseID: "kb", TenantID: 1}).Error)
 	repo := NewChunkRepository(db)
 	ctx := context.Background()
 	now := time.Now()

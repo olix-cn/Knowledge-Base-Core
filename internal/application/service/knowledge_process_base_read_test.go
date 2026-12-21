@@ -86,6 +86,16 @@ func TestSettleKnowledgeBaseReadFailure(t *testing.T) {
 		require.Contains(t, knowledge.ErrorMessage, "failed to get knowledge base")
 	})
 
+	t.Run("deletion already owns the row", func(t *testing.T) {
+		for _, gone := range []error{repository.ErrKnowledgeBaseNotFound, repository.ErrKnowledgeNotFound} {
+			svc, repo := newService(repository.ErrKnowledgeBaseNotFound, gone)
+			require.NoError(t, svc.settleKnowledgeBaseReadFailure(
+				t.Context(), newKnowledge(), repository.ErrKnowledgeBaseNotFound, "ProcessDocument"))
+			require.Equal(t, 1, repo.updateCalls)
+			require.Nil(t, repo.updated)
+		}
+	})
+
 	t.Run("a failed settle write is retried instead of acknowledged", func(t *testing.T) {
 		readErr := repository.ErrKnowledgeBaseNotFound
 		updateErr := errors.New("database is read-only")

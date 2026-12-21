@@ -58,7 +58,13 @@ func (c *resolvingCatalog) ListReferencesByOwner(context.Context, string, ...str
 	return nil, nil
 }
 
-func (c *resolvingCatalog) MarkDeleted(context.Context, string) error { return nil }
+func (c *resolvingCatalog) ListKnowledgeFiles(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+
+func (c *resolvingCatalog) DeleteIfUnbound(context.Context, string, func(string) error) error {
+	return nil
+}
 
 func (c *resolvingCatalog) CreateAccessGrant(
 	context.Context, string, time.Duration,

@@ -256,6 +256,8 @@ type KnowledgeRepository interface {
 		tenantID uint64, kbID string, page *types.Pagination, filter types.KnowledgeListFilter,
 	) ([]*types.Knowledge, int64, error)
 	UpdateKnowledge(ctx context.Context, knowledge *types.Knowledge) error
+	// UpdateIndexedKnowledge checks the prior charge and commits the new size and tenant usage together.
+	UpdateIndexedKnowledge(ctx context.Context, knowledge *types.Knowledge, previousSize int64) error
 	// UpdateKnowledgeForTransfer conditionally persists a transfer checkpoint
 	// and its storage delta in one transaction, without inserting missing rows.
 	UpdateKnowledgeForTransfer(ctx context.Context, before, after *types.Knowledge) error
@@ -263,7 +265,8 @@ type KnowledgeRepository interface {
 	// UpdateKnowledgeBatch updates knowledge items in batch
 	UpdateKnowledgeBatch(ctx context.Context, knowledgeList []*types.Knowledge) error
 	DeleteKnowledge(ctx context.Context, tenantID uint64, id string) error
-	DeleteKnowledgeList(ctx context.Context, tenantID uint64, ids []string) error
+	// Pass nil for files when an enclosing KB cleanup already owns the file snapshot.
+	DeleteKnowledgeList(ctx context.Context, tenantID uint64, ids []string, files map[string][]string) error
 	GetKnowledgeBatch(ctx context.Context, tenantID uint64, ids []string) ([]*types.Knowledge, error)
 	// GetKnowledgeBatchByIDOnly returns knowledge by IDs without tenant filter
 	// (for shared-KB resolution; callers check permissions on every row).

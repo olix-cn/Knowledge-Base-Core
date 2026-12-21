@@ -213,28 +213,18 @@ type KnowledgeBaseRepository interface {
 	//   - Possible errors such as record not existing, database errors, etc.
 	UpdateKnowledgeBase(ctx context.Context, kb *types.KnowledgeBase) error
 
-	// DeleteKnowledgeBase deletes a knowledge base record
-	// Parameters:
-	//   - ctx: Context information
-	//   - id: Knowledge base ID
-	// Returns:
-	//   - Possible errors such as record not existing, database errors, etc.
-	DeleteKnowledgeBase(ctx context.Context, id string) error
+	// DeleteKnowledgeBase soft-deletes the tenant's KB and persists cleanup atomically.
+	DeleteKnowledgeBase(ctx context.Context, payload types.KBDeletePayload) error
 
-	// CountByVectorStoreID counts active KBs bound to the given vector store
+	// CountByVectorStoreID counts active KBs and KBs awaiting vector cleanup
 	// within a tenant scope. Accepts a *gorm.DB handle so callers can share a
 	// transaction (e.g., the VectorStore delete guard's row-lock context) or
 	// run standalone (pass nil → uses the repository's default db).
-	//
-	// The soft-delete filter is applied automatically by the gorm.DeletedAt
-	// scope on KnowledgeBase; implementations MUST NOT add an explicit
-	// `deleted_at IS NULL` predicate (avoids divergence with the auto-scope).
 	CountByVectorStoreID(ctx context.Context, db *gorm.DB, tenantID uint64, storeID string) (int64, error)
 
-	// CountByModelID counts active KBs in the tenant that reference the given
-	// model ID in any model-binding field (embedding, summary, VLM, ASR, etc.).
+	// CountByModelID includes active bindings and pending embedding cleanup.
 	CountByModelID(ctx context.Context, tenantID uint64, modelID string) (int64, error)
-	// ListModelUsages returns the minimal active KB projections that reference
+	// ListModelUsages returns the minimal KB projections that reference
 	// the model, with every matching binding merged per object. Implementations
 	// must cap the result at types.ModelUsageListLimit; callers that need the
 	// untruncated size should use CountByModelID.

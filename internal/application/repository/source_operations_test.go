@@ -27,6 +27,10 @@ func TestSourceOperationAndUsageMigrations(t *testing.T) {
 	run("000054_kb_token_usage.up")
 	run("000055_source_operations.up")
 	run("000056_source_cleanup_dead_letter.up")
+	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	require.NoError(t, db.Create(&types.KnowledgeBase{ID: "kb", TenantID: 7}).Error)
+	require.NoError(t, db.Exec(knowledgesTestDDL).Error)
+	require.NoError(t, db.Omit("custom_metadata").Create(&types.Knowledge{ID: "k", TenantID: 7, KnowledgeBaseID: "kb"}).Error)
 	ctx := context.Background()
 	store := NewSourceOperations(db)
 	op := SourceOperation{ID: "v1", TenantID: 7, KBID: "kb", KnowledgeID: "k", CallerID: 9, RequestKey: "request", Digest: "abc", Status: "accepted"}
@@ -83,6 +87,8 @@ func TestSourceOperationsPruneKeepsRecentReceipts(t *testing.T) {
 	rows := []SourceOperation{
 		{ID: "old-1", TenantID: 1, KBID: "kb", KnowledgeID: "k1", CallerID: 1, RequestKey: "a", Digest: "d", Status: "published", UpdatedAt: now.Add(-48 * time.Hour)},
 		{ID: "old-2", TenantID: 1, KBID: "kb", KnowledgeID: "k2", CallerID: 1, RequestKey: "b", Digest: "d", Status: "failed", UpdatedAt: now.Add(-48 * time.Hour)},
+		{ID: "reserved", Status: "accepted", UpdatedAt: now.Add(-72 * time.Hour)},
+		{ID: "running", Status: "processing", UpdatedAt: now.Add(-72 * time.Hour)},
 		{ID: "recent", TenantID: 1, KBID: "kb", KnowledgeID: "k3", CallerID: 1, RequestKey: "c", Digest: "d", Status: "published", UpdatedAt: now},
 	}
 	require.NoError(t, db.Create(&rows).Error)
@@ -96,8 +102,7 @@ func TestSourceOperationsPruneKeepsRecentReceipts(t *testing.T) {
 	removed, err = store.Prune(context.Background(), now.Add(-24*time.Hour), 10)
 	require.NoError(t, err)
 	require.Zero(t, removed)
-	var remaining []SourceOperation
-	require.NoError(t, db.Find(&remaining).Error)
-	require.Len(t, remaining, 1)
-	require.Equal(t, "recent", remaining[0].ID)
+	var remaining []string
+	require.NoError(t, db.Model(&SourceOperation{}).Order("id").Pluck("id", &remaining).Error)
+	require.Equal(t, []string{"recent", "reserved", "running"}, remaining)
 }

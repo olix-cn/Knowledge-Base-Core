@@ -397,6 +397,32 @@ FOR UPDATE SKIP LOCKED`
 	return claimed, nil
 }
 
+func (r *taskPendingOpsRepository) SaveClaimedPayload(ctx context.Context, op *types.TaskPendingOp) error {
+	res := r.db.WithContext(ctx).Model(&types.TaskPendingOp{}).
+		Where("id = ? AND claimed_at = ?", op.ID, op.ClaimedAt).Update("payload", op.Payload)
+	return checkClaimUpdate(res)
+}
+
+func (r *taskPendingOpsRepository) FinishClaim(ctx context.Context, op *types.TaskPendingOp, completed bool) error {
+	claim := r.db.WithContext(ctx).Where("id = ? AND claimed_at = ?", op.ID, op.ClaimedAt)
+	if completed {
+		return checkClaimUpdate(claim.Delete(&types.TaskPendingOp{}))
+	}
+	return checkClaimUpdate(claim.Model(&types.TaskPendingOp{}).Updates(map[string]any{
+		"claimed_at": nil, "op": op.Op, "fail_count": op.FailCount,
+	}))
+}
+
+func checkClaimUpdate(res *gorm.DB) error {
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return errors.New("task pending ops: claim lost")
+	}
+	return nil
+}
+
 // ReleaseByIDs clears claimed_at for the given rows, returning them to the
 // unclaimed pool. Empty input is a no-op. Setting claimed_at back to NULL
 // on a row that was never claimed is harmless.

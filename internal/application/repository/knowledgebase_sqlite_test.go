@@ -58,6 +58,8 @@ func setupKBTestDB(t *testing.T) *gorm.DB {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.Exec(knowledgeBasesTestDDL).Error)
+	require.NoError(t, db.Exec(knowledgesTestDDL).Error)
+	require.NoError(t, db.AutoMigrate(&types.TaskPendingOp{}, &SourceCleanup{}, &SourceOperation{}))
 	return db
 }
 
@@ -86,32 +88,28 @@ func reloadKB(t *testing.T, db *gorm.DB, id string) types.KnowledgeBase {
 	return got
 }
 
-// TestKnowledgeBase_VectorStoreID_Save_Immutable verifies that db.Save(kb)
-// — which Knowledge Base Core's UpdateKnowledgeBase repository path uses today — does
-// NOT overwrite the vector_store_id column, thanks to the GORM
-// `<-:create` tag. This is the primary automated defense for the H1 review
-// finding (silent overwrite of the binding via full-struct UPDATE).
+// A full settings update must leave the create-only vector store binding alone.
 func TestKnowledgeBase_VectorStoreID_Save_Immutable(t *testing.T) {
 	db := setupKBTestDB(t)
 
 	original := makeKB(kbStrPtr("store-A"))
 	require.NoError(t, db.Create(original).Error)
 
-	// Attempt to overwrite through the canonical Save() path.
+	// Attempt to overwrite through the repository update path.
 	mutated := *original
 	mutated.Name = "updated-name"
 	mutated.VectorStoreID = kbStrPtr("store-B")
-	require.NoError(t, db.Save(&mutated).Error)
+	require.NoError(t, NewKnowledgeBaseRepository(db).UpdateKnowledgeBase(t.Context(), &mutated))
 
 	reloaded := reloadKB(t, db, original.ID)
 
 	// Non-immutable fields must update.
-	assert.Equal(t, "updated-name", reloaded.Name, "Name must update through Save")
+	assert.Equal(t, "updated-name", reloaded.Name)
 
 	// Immutable field must NOT update.
 	require.NotNil(t, reloaded.VectorStoreID, "VectorStoreID must remain set to the original value")
 	assert.Equal(t, "store-A", *reloaded.VectorStoreID,
-		"db.Save must not overwrite vector_store_id (enforced by GORM `<-:create` tag)")
+		"settings must not overwrite vector_store_id (enforced by GORM `<-:create` tag)")
 }
 
 // TestKnowledgeBase_VectorStoreID_Updates_Immutable verifies that
@@ -223,12 +221,56 @@ func TestKnowledgeBase_VectorStoreID_Roundtrip_Value(t *testing.T) {
 	assert.Equal(t, "store-uuid-42", *reloaded.VectorStoreID)
 }
 
-// TestCountByVectorStoreID covers the binding-count helper used by the
-// VectorStore delete guard. Verifies tenant scoping, the GORM auto soft-delete
-// filter (no explicit `deleted_at IS NULL` literal in the query), and the
-// edge case where a row stores an empty-string vector_store_id (SQLite
-// treats "" and NULL differently — we want both excluded from a non-empty
-// storeID lookup).
+func TestDeletedKBHoldsVectorDependenciesUntilCleanup(t *testing.T) {
+	db := setupKBTestDB(t)
+	repo := NewKnowledgeBaseRepository(db)
+	ctx := t.Context()
+	kb := makeKB(kbStrPtr("store-A"))
+	require.NoError(t, db.Create(kb).Error)
+	doc := &types.Knowledge{ID: "doc", TenantID: kb.TenantID, KnowledgeBaseID: kb.ID, EmbeddingModelID: "doc-embed"}
+	require.NoError(t, db.Omit("custom_metadata").Create(doc).Error)
+	payload := types.KBDeletePayload{TenantID: kb.TenantID, KnowledgeBaseID: kb.ID, VectorStoreID: kb.VectorStoreID}
+	require.NoError(t, repo.DeleteKnowledgeBase(ctx, payload))
+	require.ErrorIs(t, repo.UpdateKnowledgeBase(ctx, kb), ErrKnowledgeBaseNotFound)
+	require.ErrorIs(t, repo.DeleteKnowledgeBase(ctx, payload), ErrKnowledgeBaseNotFound)
+
+	check := func(want int64) {
+		t.Helper()
+		stores, err := repo.CountByVectorStoreID(ctx, nil, kb.TenantID, *kb.VectorStoreID)
+		require.NoError(t, err)
+		require.Equal(t, want, stores)
+		models, err := repo.CountByModelID(ctx, kb.TenantID, kb.EmbeddingModelID)
+		require.NoError(t, err)
+		require.Equal(t, want, models)
+		usages, err := repo.ListModelUsages(ctx, kb.TenantID, kb.EmbeddingModelID)
+		require.NoError(t, err)
+		require.Len(t, usages, int(want))
+	}
+	check(1)
+	count, err := repo.CountByModelID(ctx, kb.TenantID, kb.SummaryModelID)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	count, err = repo.CountByModelID(ctx, kb.TenantID, doc.EmbeddingModelID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
+	require.NoError(t, db.Delete(doc).Error)
+	count, err = repo.CountByModelID(ctx, kb.TenantID, doc.EmbeddingModelID)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	job := &SourceCleanup{ID: "retired", TenantID: kb.TenantID, KBID: kb.ID, Kind: "vectors", ModelID: kb.EmbeddingModelID}
+	require.NoError(t, db.Create(job).Error)
+	require.NoError(t, db.Where("scope_id = ?", kb.ID).Delete(&types.TaskPendingOp{}).Error)
+	check(1)
+	require.NoError(t, db.Model(job).Update("model_id", "previous-embed").Error)
+	oldModels, err := repo.ListModelUsages(ctx, kb.TenantID, "previous-embed")
+	require.NoError(t, err)
+	require.Len(t, oldModels, 1)
+	require.Equal(t, []types.ModelUsageBinding{types.ModelUsageBindingEmbeddingModel}, oldModels[0].Bindings)
+	require.NoError(t, db.Delete(job).Error)
+	check(0)
+}
+
+// Check tenant isolation, completed soft deletes and empty-string store IDs.
 func TestCountByVectorStoreID(t *testing.T) {
 	db := setupKBTestDB(t)
 	repo := &knowledgeBaseRepository{db: db}
@@ -247,7 +289,7 @@ func TestCountByVectorStoreID(t *testing.T) {
 	kbCross.TenantID = 2
 	require.NoError(t, db.Create(kbCross).Error)
 
-	// Soft-deleted row bound to store-A (must not count under auto-scope).
+	// A soft-deleted row without pending cleanup must not count.
 	kbDeleted := makeKB(kbStrPtr("store-A"))
 	require.NoError(t, db.Create(kbDeleted).Error)
 	require.NoError(t, db.Delete(kbDeleted).Error)

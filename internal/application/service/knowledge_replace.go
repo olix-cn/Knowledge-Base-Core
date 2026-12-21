@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/application/service/retriever"
 	werrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
@@ -180,7 +182,7 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
+		s.discardUnpublishedSource(cleanupCtx, fileSvc, existing, newPath)
 		return nil, err
 	}
 	updated, err := s.repo.UpdateSourceVersion(ctx, existing, map[string]interface{}{
@@ -188,11 +190,16 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 	})
 	if err != nil || !updated {
 		current, readErr := s.repo.GetKnowledgeByID(cleanupCtx, existing.TenantID, existing.ID)
+		if errors.Is(readErr, repository.ErrKnowledgeNotFound) {
+			// The upload can finish after the KB worker took its file snapshot.
+			s.discardUnpublishedSource(cleanupCtx, fileSvc, existing, newPath)
+			return nil, readErr
+		}
 		if readErr != nil {
 			return nil, readErr
 		}
 		if current == nil || current.GetMetadata()[replacementTokenKey] != token {
-			s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
+			s.discardUnpublishedSource(cleanupCtx, fileSvc, existing, newPath)
 			if err == nil {
 				err = werrors.NewConflictError("The original file has changed")
 			}
@@ -207,7 +214,7 @@ func (s *knowledgeService) ReplaceKnowledgeFile(ctx context.Context,
 			if restored, restoreErr := s.repo.UpdateSourceVersion(cleanupCtx, current, map[string]interface{}{
 				"metadata": baseMetadata, "parse_status": existing.ParseStatus, "error_message": existing.ErrorMessage,
 			}); restoreErr == nil && restored {
-				s.discardReplacementFile(cleanupCtx, fileSvc, existing.TenantID, existing.ID, newPath)
+				s.discardUnpublishedSource(cleanupCtx, fileSvc, existing, newPath)
 			}
 		}
 		return nil, err
@@ -272,7 +279,7 @@ func (s *knowledgeService) finishFailedReplacement(ctx context.Context, kb *type
 		logger.Warnf(ctx, "Failed to release replacement of %s: %v", current.ID, err)
 		return
 	}
-	s.discardReplacementFile(ctx, s.resolveFileServiceForPath(ctx, kb, p.FilePath), p.TenantID, p.KnowledgeID, p.FilePath)
+	s.discardUnpublishedSource(ctx, s.resolveFileServiceForPath(ctx, kb, p.FilePath), current, p.FilePath)
 }
 
 // Index rows use fresh IDs. Until the SQL commit they have no readable
@@ -308,7 +315,7 @@ func (s *knowledgeService) publishReplacement(ctx context.Context, kb *types.Kno
 	var staged []string
 	defer func() {
 		if len(staged) > 0 {
-			removeVersionVectors(ctx, engine, model, kb.Type, staged)
+			s.removeVersionVectors(ctx, engine, model, kb, k.ID, staged)
 		}
 	}()
 	if model != nil {
@@ -350,8 +357,14 @@ func (s *knowledgeService) publishReplacement(ctx context.Context, kb *types.Kno
 		"pending_subtasks_count": 0, "error_message": "", "updated_at": next.UpdatedAt,
 	}
 	if err := s.repo.PublishChunks(ctx, current, values, added, retired, size); err != nil {
+		if errors.Is(err, repository.ErrKnowledgeBaseNotFound) {
+			return err // Publication was rejected; the staged vectors must be removed.
+		}
 		// A dropped connection at commit leaves the outcome unknown.
 		row, readErr := s.repo.GetKnowledgeByID(context.WithoutCancel(ctx), k.TenantID, k.ID)
+		if errors.Is(readErr, repository.ErrKnowledgeNotFound) {
+			return err
+		}
 		if readErr != nil || row == nil {
 			staged = nil
 			return err
@@ -381,15 +394,28 @@ func (s *knowledgeService) publishReplacement(ctx context.Context, kb *types.Kno
 	return nil
 }
 
-func removeVersionVectors(ctx context.Context, engine *retriever.CompositeRetrieveEngine, model embedding.Embedder, kind string, ids []string) {
+func (s *knowledgeService) removeVersionVectors(
+	ctx context.Context, engine *retriever.CompositeRetrieveEngine, model embedding.Embedder,
+	kb *types.KnowledgeBase, knowledgeID string, ids []string,
+) {
 	if model == nil || len(ids) == 0 {
 		return
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	var failed []string
 	for batch := range slices.Chunk(ids, 1000) {
-		if err := engine.DeleteByChunkIDList(cleanup, batch, model.GetDimensions(), kind); err != nil {
+		if err := engine.DeleteByChunkIDList(cleanup, batch, model.GetDimensions(), kb.Type); err != nil {
 			logger.Warnf(cleanup, "Remove %d version vectors: %v", len(batch), err)
+			failed = append(failed, batch...)
+		}
+	}
+	// A KB delete may already have completed its own vector sweep.
+	if store, ok := s.repo.(retirementStore); ok && len(failed) > 0 {
+		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if err := store.RetirementStore().RetireVectors(saveCtx, kb, knowledgeID, failed); err != nil {
+			logger.Errorf(saveCtx, "Persist vector cleanup for knowledge %s: %v", knowledgeID, err)
 		}
 	}
 }
@@ -398,22 +424,28 @@ func knowledgeCustomNameRelocates(customFileName string) bool {
 	return strings.Contains(strings.ReplaceAll(customFileName, "\\", "/"), "/")
 }
 
-// discardReplacementFile deletes a replacement file that did not become the
-// knowledge's source. It re-reads the row first: a write reported as failed
-// may still have committed, and a knowledge pointing at a deleted file is
-// worse than an orphaned blob, so the file is kept whenever the row still
-// (or possibly) references it.
-func (s *knowledgeService) discardReplacementFile(ctx context.Context, fileSvc interfaces.FileService,
-	tenantID uint64, knowledgeID, filePath string,
+// An insert or replacement may have committed despite a lost acknowledgement.
+// Re-read the published path before releasing the upload's binding.
+func (s *knowledgeService) discardUnpublishedSource(ctx context.Context, fileSvc interfaces.FileService,
+	k *types.Knowledge, filePath string,
 ) {
-	current, err := s.repo.GetKnowledgeByID(ctx, tenantID, knowledgeID)
-	if err != nil || (current != nil && current.FilePath == filePath) {
-		logger.Warnf(ctx, "Keeping replacement file %s: knowledge %s may still reference it (lookup error: %v)",
-			filePath, knowledgeID, err)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	current, err := s.repo.GetKnowledgeByID(ctx, k.TenantID, k.ID)
+	if (err != nil && !errors.Is(err, repository.ErrKnowledgeNotFound)) || (current != nil && current.FilePath == filePath) {
+		logger.Warnf(ctx, "Keeping upload %s: knowledge %s may still reference it (lookup error: %v)", filePath, k.ID, err)
 		return
 	}
-	if err := fileSvc.DeleteFile(ctx, filePath); err != nil {
-		logger.Warnf(ctx, "Failed to delete discarded replacement file %s: %v", filePath, err)
+	cleanup := knowledgeFileCleanup{tenantID: k.TenantID, catalog: s.resourceCatalog}
+	if err := cleanup.remove(ctx, fileSvc, k.ID, filePath); err != nil {
+		logger.Warnf(ctx, "Failed to delete unpublished source %s: %v", filePath, err)
+		if store, ok := s.repo.(retirementStore); ok {
+			saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			if err := store.RetirementStore().RetireFiles(saveCtx, k.TenantID, k.KnowledgeBaseID, k.ID, []string{filePath}); err != nil {
+				logger.Errorf(saveCtx, "Persist file cleanup for knowledge %s: %v", k.ID, err)
+			}
+		}
 	}
 }
 

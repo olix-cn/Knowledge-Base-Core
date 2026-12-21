@@ -80,6 +80,22 @@ func (r *chunkRepository) CreateChunks(ctx context.Context, chunks []*types.Chun
 	}
 
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// A parser or enrichment worker can finish after document or KB cleanup.
+		type parent struct {
+			tenant  uint64
+			kb, doc string
+		}
+		checked := make(map[parent]bool)
+		for _, chunk := range chunks {
+			key := parent{chunk.TenantID, chunk.KnowledgeBaseID, chunk.KnowledgeID}
+			if checked[key] {
+				continue
+			}
+			if err := assertKnowledgeActive(tx, key.tenant, key.kb, key.doc); err != nil {
+				return err
+			}
+			checked[key] = true
+		}
 		// SQLite doesn't support autoIncrement on non-PK columns, so SeqIDs are
 		// pre-assigned from MAX(seq_id). Doing it inside the write transaction
 		// keeps the read and the insert on the same connection.
@@ -422,11 +438,19 @@ func (r *chunkRepository) ListChunksByParentIDsOnly(
 	return chunks, nil
 }
 
-// UpdateChunk updates a chunk using GORM Save, which updates ALL fields
-// except SeqID (auto-increment, must not be overwritten).
-// Make sure the chunk object is complete (e.g., fetched from DB) before calling this method.
+// UpdateChunk writes a complete chunk without recreating a deleted row.
 func (r *chunkRepository) UpdateChunk(ctx context.Context, chunk *types.Chunk) error {
-	return r.db.WithContext(ctx).Omit("SeqID").Save(chunk).Error
+	return updateChunk(r.db.WithContext(ctx), chunk)
+}
+
+func updateChunk(db *gorm.DB, chunk *types.Chunk) error {
+	res := db.Where("tenant_id = ? AND knowledge_base_id = ? AND id = ?",
+		chunk.TenantID, chunk.KnowledgeBaseID, chunk.ID).
+		Select("*").Omit("SeqID", "DeletedAt").Updates(chunk)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return ErrChunkNotFound
+	}
+	return res.Error
 }
 
 func (r *chunkRepository) CreateChunkRevision(ctx context.Context, revision *types.ChunkRevision) error {
@@ -491,14 +515,14 @@ func (r *chunkRepository) GetChunkRevision(
 	return &item, err
 }
 
-// SaveChunks persists full chunk objects in a single transaction using GORM Save (UPDATE).
+// SaveChunks updates full chunk objects in a single transaction.
 func (r *chunkRepository) SaveChunks(ctx context.Context, chunks []*types.Chunk) error {
 	if len(chunks) == 0 {
 		return nil
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, chunk := range chunks {
-			if err := tx.Omit("SeqID").Save(chunk).Error; err != nil {
+			if err := updateChunk(tx, chunk); err != nil {
 				return err
 			}
 		}

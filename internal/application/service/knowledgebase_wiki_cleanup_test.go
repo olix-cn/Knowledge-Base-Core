@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -67,14 +66,6 @@ func assertWikiCleanup(t *testing.T, wikiRepo *recordingWikiRepo, tenantID uint6
 	assert.Equal(t, want, wikiRepo.issuesCalls)
 }
 
-// kbDeletePayload builds the asynq task payload used by ProcessKBDelete.
-func kbDeletePayload(t *testing.T, kbID string, tenantID uint64) *asynq.Task {
-	t.Helper()
-	payload, err := json.Marshal(types.KBDeletePayload{TenantID: tenantID, KnowledgeBaseID: kbID})
-	require.NoError(t, err)
-	return asynq.NewTask(types.TypeKBDelete, payload)
-}
-
 // TestProcessKBDeleteCleansWikiData verifies the four wiki tables are cleaned
 // up when ProcessKBDelete runs against a KB with documents.
 func TestProcessKBDeleteCleansWikiData(t *testing.T) {
@@ -91,7 +82,7 @@ func TestProcessKBDeleteCleansWikiData(t *testing.T) {
 		wikiRepo:      wikiRepo,
 	}
 
-	err := svc.ProcessKBDelete(context.Background(), kbDeletePayload(t, kbID, tenantID))
+	err := runKBDelete(t, svc, types.KBDeletePayload{TenantID: tenantID, KnowledgeBaseID: kbID})
 
 	require.NoError(t, err)
 	assertWikiCleanup(t, wikiRepo, tenantID, kbID)
@@ -118,7 +109,7 @@ func TestProcessKBDeleteWikiCleanupFailureRetries(t *testing.T) {
 		wikiRepo:      wikiRepo,
 	}
 
-	err := svc.ProcessKBDelete(context.Background(), kbDeletePayload(t, kbID, tenantID))
+	err := runKBDelete(t, svc, types.KBDeletePayload{TenantID: tenantID, KnowledgeBaseID: kbID})
 
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "pages boom")
@@ -142,7 +133,7 @@ func TestProcessKBDeleteWikiCleanupNilRepoSafe(t *testing.T) {
 		// wikiRepo intentionally left nil
 	}
 
-	err := svc.ProcessKBDelete(context.Background(), kbDeletePayload(t, "kb-nil", 1))
+	err := runKBDelete(t, svc, types.KBDeletePayload{TenantID: 1, KnowledgeBaseID: "kb-nil"})
 
 	require.NoError(t, err)
 }
@@ -161,7 +152,7 @@ func TestProcessKBDeleteEmptyKBStillCleansWiki(t *testing.T) {
 		wikiRepo:        wikiRepo,
 	}
 
-	err := svc.ProcessKBDelete(context.Background(), kbDeletePayload(t, kbID, tenantID))
+	err := runKBDelete(t, svc, types.KBDeletePayload{TenantID: tenantID, KnowledgeBaseID: kbID})
 
 	require.NoError(t, err)
 	assertWikiCleanup(t, wikiRepo, tenantID, kbID)
@@ -179,16 +170,28 @@ func TestProcessKBDeleteWikiCleanupIdempotent(t *testing.T) {
 		taskPendingRepo: &recordingKBPendingRepo{},
 		wikiRepo:        wikiRepo,
 	}
-	task := kbDeletePayload(t, kbID, tenantID)
+	payload := types.KBDeletePayload{TenantID: tenantID, KnowledgeBaseID: kbID}
 
-	require.NoError(t, svc.ProcessKBDelete(context.Background(), task))
-	require.NoError(t, svc.ProcessKBDelete(context.Background(), task))
+	require.NoError(t, runKBDelete(t, svc, payload))
+	require.NoError(t, runKBDelete(t, svc, payload))
 
 	want := []wikiKBDeleteCall{{tenantID, kbID}, {tenantID, kbID}}
 	assert.Equal(t, want, wikiRepo.pagesCalls)
 	assert.Equal(t, want, wikiRepo.foldersCalls)
 	assert.Equal(t, want, wikiRepo.revisionsCalls)
 	assert.Equal(t, want, wikiRepo.issuesCalls)
+}
+
+func TestProcessKBDeleteWikiOnlyNeedsNoVectorStore(t *testing.T) {
+	storeID := "unavailable"
+	repo := &kbDeleteTrackingKnowledgeRepo{populatedKBKnowledgeRepo: populatedKBKnowledgeRepo{items: []*types.Knowledge{
+		{ID: "wiki-document", KnowledgeBaseID: "kb-wiki"},
+	}}}
+	svc := &knowledgeBaseService{kgRepo: repo, chunkRepo: kbCleanupChunkRepo{}}
+	require.NoError(t, runKBDelete(t, svc, types.KBDeletePayload{
+		TenantID: 1, KnowledgeBaseID: "kb-wiki", VectorStoreID: &storeID,
+	}))
+	require.Equal(t, 1, repo.deleteCalls)
 }
 
 // TestProcessKBDeleteCleansWikiWhenVectorStoreForbidden verifies wiki cleanup
@@ -212,16 +215,16 @@ func TestProcessKBDeleteCleansWikiWhenVectorStoreForbidden(t *testing.T) {
 		wikiRepo:      wikiRepo,
 	}
 
-	payload, err := json.Marshal(types.KBDeletePayload{
+	err := runKBDelete(t, svc, types.KBDeletePayload{
 		TenantID:        tenantID,
 		KnowledgeBaseID: kbID,
 		VectorStoreID:   &storeIDPtr,
 	})
-	require.NoError(t, err)
-
-	err = svc.ProcessKBDelete(context.Background(), asynq.NewTask(types.TypeKBDelete, payload))
 
 	require.ErrorIs(t, err, asynq.SkipRetry)
+	pending := svc.taskPendingRepo.(*recordingKBPendingRepo)
+	require.NotNil(t, pending.job)
+	require.Equal(t, kbDeleteBlockedOp, pending.job.Op)
 	assert.Equal(t, 0, repo.deleteCalls)
 	assertWikiCleanup(t, wikiRepo, tenantID, kbID)
 }
@@ -244,14 +247,11 @@ func TestProcessKBDeleteCleansWikiWhenVectorStoreUnavailable(t *testing.T) {
 		wikiRepo:       wikiRepo,
 	}
 
-	payload, err := json.Marshal(types.KBDeletePayload{
+	err := runKBDelete(t, svc, types.KBDeletePayload{
 		TenantID:        tenantID,
 		KnowledgeBaseID: kbID,
 		VectorStoreID:   &storeIDPtr,
 	})
-	require.NoError(t, err)
-
-	err = svc.ProcessKBDelete(context.Background(), asynq.NewTask(types.TypeKBDelete, payload))
 
 	require.ErrorIs(t, err, retriever.ErrVectorStoreUnavailable)
 	assertWikiCleanup(t, wikiRepo, tenantID, kbID)
@@ -307,7 +307,7 @@ func TestProcessKBDeleteWikiCleanupSurvivesLockContention(t *testing.T) {
 		wikiRepo:        wikiRepo,
 	}
 
-	err := svc.ProcessKBDelete(context.Background(), kbDeletePayload(t, kbID, tenantID))
+	err := runKBDelete(t, svc, types.KBDeletePayload{TenantID: tenantID, KnowledgeBaseID: kbID})
 
 	require.NoError(t, err, "wiki cleanup must survive a lock wait longer than the old 5s budget")
 }
@@ -362,7 +362,7 @@ func TestProcessKBDeleteWikiCleanupHasDedicatedBudget(t *testing.T) {
 		wikiRepo:        wikiRepo,
 	}
 
-	require.NoError(t, svc.ProcessKBDelete(context.Background(), kbDeletePayload(t, kbID, tenantID)))
+	require.NoError(t, runKBDelete(t, svc, types.KBDeletePayload{TenantID: tenantID, KnowledgeBaseID: kbID}))
 
 	require.Len(t, wikiRepo.deadlines, 4, "all four wiki deletes must run under the dedicated budget")
 	for _, dl := range wikiRepo.deadlines {

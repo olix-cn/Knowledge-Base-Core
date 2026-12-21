@@ -131,7 +131,7 @@ func (r *fakeKBRepo) ListKnowledgeBasesByTenantID(_ context.Context, tenantID ui
 func (r *fakeKBRepo) UpdateKnowledgeBase(_ context.Context, _ *types.KnowledgeBase) error {
 	return nil
 }
-func (r *fakeKBRepo) DeleteKnowledgeBase(_ context.Context, _ string) error { return nil }
+func (r *fakeKBRepo) DeleteKnowledgeBase(context.Context, types.KBDeletePayload) error { return nil }
 func (r *fakeKBRepo) CountByVectorStoreID(_ context.Context, _ *gorm.DB, _ uint64, _ string) (int64, error) {
 	return 0, nil
 }

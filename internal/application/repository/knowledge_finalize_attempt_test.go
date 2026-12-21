@@ -52,9 +52,9 @@ func finalizeAttemptPostgresDB(t *testing.T) (*gorm.DB, string) {
 func seedFinalizerKnowledge(t *testing.T, db *gorm.DB) string {
 	t.Helper()
 	id := uuid.NewString()
-	require.NoError(t, NewKnowledgeRepository(db).CreateKnowledge(context.Background(), &types.Knowledge{
+	require.NoError(t, db.Create(&types.Knowledge{
 		ID: id, TenantID: 1, KnowledgeBaseID: uuid.NewString(), Type: "file", ParseStatus: types.ParseStatusProcessing,
-	}))
+	}).Error)
 	return id
 }
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"knowledge-base-core/internal/common"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
@@ -29,7 +30,7 @@ func escapeLikeKeyword(keyword string) string {
 
 // omitFieldsOnUpdate defines fields to omit when updating knowledge.
 //
-// PendingSubtasksCount is deliberately omitted from every full-row Save:
+// PendingSubtasksCount is deliberately omitted from every full-row update:
 // it is an orchestration counter owned exclusively by the atomic helpers
 // SetFinalizing (seed), FinalizeSubtask (decrement+promote) and the
 // explicit UpdateKnowledgeColumns resets (cancel/reparse). A generic
@@ -40,8 +41,9 @@ func escapeLikeKeyword(keyword string) string {
 // decrements other subtasks performed in the meantime. That made the
 // counter jump back up and never reach zero (the "stuck
 // pending_subtasks_count / never promoted to completed" bug). Omitting
-// the column here means Save can never touch it.
-var omitFieldsOnUpdate = []string{"DeletedAt", "PendingSubtasksCount"}
+// the column here keeps these updates from touching it.
+// Only writes that also adjust the tenant's usage may change StorageSize.
+var omitFieldsOnUpdate = []string{"DeletedAt", "PendingSubtasksCount", "StorageSize"}
 
 // knowledgeRepository implements knowledge base and knowledge repository interface
 type knowledgeRepository struct {
@@ -58,7 +60,22 @@ func NewKnowledgeRepository(db *gorm.DB) interfaces.KnowledgeRepository {
 // CreateKnowledge creates knowledge
 func (r *knowledgeRepository) CreateKnowledge(ctx context.Context, knowledge *types.Knowledge) error {
 	knowledge.ErrorMessage = common.CleanInvalidUTF8(knowledge.ErrorMessage)
-	err := r.db.WithContext(ctx).Create(knowledge).Error
+	return createInKnowledgeBase(r.db.WithContext(ctx), knowledge.TenantID, knowledge.KnowledgeBaseID, knowledge)
+}
+
+// Hold both parents until the dependent write commits. Standalone deletion
+// marks the document as deleting before it sweeps chunks and receipts.
+func assertKnowledgeActive(tx *gorm.DB, tenantID uint64, kbID, id string) error {
+	if err := assertKnowledgeBaseActive(tx, tenantID, kbID); err != nil {
+		return err
+	}
+	var doc types.Knowledge
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+		Where("tenant_id = ? AND knowledge_base_id = ? AND id = ? AND parse_status <> ?",
+			tenantID, kbID, id, types.ParseStatusDeleting).Take(&doc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrKnowledgeNotFound
+	}
 	return err
 }
 
@@ -357,6 +374,15 @@ func (r *knowledgeRepository) RenameKnowledgeFolderPath(
 
 // UpdateKnowledge updates knowledge
 func (r *knowledgeRepository) UpdateKnowledge(ctx context.Context, knowledge *types.Knowledge) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return updateKnowledge(tx, knowledge)
+	})
+}
+
+func updateKnowledge(tx *gorm.DB, knowledge *types.Knowledge) error {
+	if err := assertKnowledgeBaseActive(tx, knowledge.TenantID, knowledge.KnowledgeBaseID); err != nil {
+		return err
+	}
 	knowledge.ErrorMessage = common.CleanInvalidUTF8(knowledge.ErrorMessage)
 	omit := omitFieldsOnUpdate
 	// Legacy/unit-test schemas created before custom_metadata should continue
@@ -364,8 +390,36 @@ func (r *knowledgeRepository) UpdateKnowledge(ctx context.Context, knowledge *ty
 	if knowledge.CustomMetadata == nil {
 		omit = append(append([]string{}, omitFieldsOnUpdate...), "custom_metadata")
 	}
-	err := r.db.WithContext(ctx).Omit(omit...).Save(knowledge).Error
-	return err
+	// A late worker must not restore a deleted document, a previous KB, or
+	// a source file already retired by PublishChunks.
+	res := tx.Where("tenant_id = ? AND knowledge_base_id = ? AND id = ?",
+		knowledge.TenantID, knowledge.KnowledgeBaseID, knowledge.ID).
+		Where("parse_status <> ?", types.ParseStatusDeleting).
+		Where("COALESCE(file_path, '') = ?", knowledge.FilePath).
+		Select("*").Omit(omit...).Updates(knowledge)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return ErrKnowledgeNotFound
+	}
+	return res.Error
+}
+
+// Keep the KB lock until both sides of the storage change have committed.
+func (r *knowledgeRepository) UpdateIndexedKnowledge(ctx context.Context, knowledge *types.Knowledge, previousSize int64) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := updateKnowledge(tx, knowledge); err != nil {
+			return err
+		}
+		res := tx.Model(&types.Knowledge{}).
+			Where("tenant_id = ? AND id = ? AND storage_size = ?", knowledge.TenantID, knowledge.ID, previousSize).
+			UpdateColumn("storage_size", knowledge.StorageSize)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrChunkRevisionConflict
+		}
+		return adjustPublishedStorage(tx, knowledge.TenantID, knowledge.StorageSize-previousSize)
+	})
 }
 
 // UpdateKnowledgeBatch updates knowledge items in batch
@@ -373,22 +427,50 @@ func (r *knowledgeRepository) UpdateKnowledgeBatch(ctx context.Context, knowledg
 	if len(knowledgeList) == 0 {
 		return nil
 	}
-	for _, knowledge := range knowledgeList {
-		if knowledge != nil {
-			knowledge.ErrorMessage = common.CleanInvalidUTF8(knowledge.ErrorMessage)
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, knowledge := range knowledgeList {
+			if err := updateKnowledge(tx, knowledge); err != nil {
+				return err
+			}
 		}
-	}
-	return r.db.WithContext(ctx).Omit(omitFieldsOnUpdate...).Save(knowledgeList).Error
+		return nil
+	})
 }
 
 // DeleteKnowledge deletes knowledge
 func (r *knowledgeRepository) DeleteKnowledge(ctx context.Context, tenantID uint64, id string) error {
-	return r.db.WithContext(ctx).Where("tenant_id = ? AND id = ?", tenantID, id).Delete(&types.Knowledge{}).Error
+	return r.DeleteKnowledgeList(ctx, tenantID, []string{id}, nil)
 }
 
-// DeleteKnowledge deletes knowledge
-func (r *knowledgeRepository) DeleteKnowledgeList(ctx context.Context, tenantID uint64, ids []string) error {
-	return r.db.WithContext(ctx).Where("tenant_id = ? AND id in ?", tenantID, ids).Delete(&types.Knowledge{}).Error
+// Document deletion and KB cleanup can overlap. Debit only live rows locked
+// by this transaction, so the second deleter cannot release the same charge.
+func (r *knowledgeRepository) DeleteKnowledgeList(
+	ctx context.Context, tenantID uint64, ids []string, files map[string][]string,
+) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var docs []types.Knowledge
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "knowledge_base_id", "storage_size").
+			Where("tenant_id = ? AND id IN ?", tenantID, ids).Order("id").
+			Find(&docs).Error; err != nil || len(docs) == 0 {
+			return err
+		}
+		if err := tx.Where("tenant_id = ? AND id IN ?", tenantID, ids).Delete(&types.Knowledge{}).Error; err != nil {
+			return err
+		}
+		if err := cancelSourceOperations(tx.Where("tenant_id = ? AND knowledge_id IN ?", tenantID, ids)); err != nil {
+			return err
+		}
+		var released int64
+		for _, doc := range docs {
+			released += doc.StorageSize
+		}
+		if files != nil {
+			if err := planDeletedFiles(tx, tenantID, docs, files); err != nil {
+				return err
+			}
+		}
+		return adjustPublishedStorage(tx, tenantID, -released)
+	})
 }
 
 // GetKnowledgeBatch gets knowledge in batch
@@ -596,16 +678,7 @@ func (r *knowledgeRepository) UpdateKnowledgeColumn(
 	column string,
 	value interface{},
 ) error {
-	if column == "error_message" {
-		switch v := value.(type) {
-		case string:
-			value = common.CleanInvalidUTF8(v)
-		case []byte:
-			value = common.CleanInvalidUTF8(string(v))
-		}
-	}
-	err := r.db.WithContext(ctx).Model(&types.Knowledge{}).Where("id = ?", id).Update(column, value).Error
-	return err
+	return r.UpdateKnowledgeColumns(ctx, id, map[string]interface{}{column: value})
 }
 
 // UpdateKnowledgeColumns writes multiple columns in a single UPDATE so callers
@@ -628,13 +701,31 @@ func (r *knowledgeRepository) UpdateKnowledgeColumns(
 			values["error_message"] = common.CleanInvalidUTF8(string(v))
 		}
 	}
-	return r.db.WithContext(ctx).Model(&types.Knowledge{}).Where("id = ?", id).Updates(values).Error
+	// A late cancellation or parse failure must not reopen a document being
+	// swept. Only the delete worker's guarded recovery can leave that state.
+	q := r.db.WithContext(ctx).Model(&types.Knowledge{}).Where("id = ?", id)
+	_, changesStatus := values["parse_status"]
+	if changesStatus {
+		q = q.Where("parse_status <> ?", types.ParseStatusDeleting)
+	}
+	res := q.Updates(values)
+	if changesStatus && res.Error == nil && res.RowsAffected == 0 {
+		return ErrKnowledgeNotFound
+	}
+	return res.Error
 }
 
 func (r *knowledgeRepository) UpdateSourceVersion(ctx context.Context, current *types.Knowledge, values map[string]interface{}) (bool, error) {
+	if current.ParseStatus == types.ParseStatusDeleting {
+		return false, ErrKnowledgeNotFound
+	}
 	updated := false
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := assertKnowledgeBaseActive(tx, current.TenantID, current.KnowledgeBaseID); err != nil {
+			return err
+		}
 		result := tx.Model(&types.Knowledge{}).
+			Where("knowledge_base_id = ?", current.KnowledgeBaseID).
 			Where("tenant_id = ? AND id = ? AND file_path = ? AND file_hash = ?",
 				current.TenantID, current.ID, current.FilePath, current.FileHash).
 			Where("parse_status = ? AND updated_at = ?", current.ParseStatus, current.UpdatedAt).
@@ -651,7 +742,13 @@ func (r *knowledgeRepository) UpdateSourceVersion(ctx context.Context, current *
 // PublishChunks commits the source, visible chunks and both usage counters
 // together. External indexes are staged by fresh chunk ID before this call.
 func (r *knowledgeRepository) PublishChunks(ctx context.Context, current *types.Knowledge, values map[string]interface{}, added []*types.Chunk, retired []string, size int64) error {
+	if current.ParseStatus == types.ParseStatusDeleting {
+		return ErrKnowledgeNotFound
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := assertKnowledgeBaseActive(tx, current.TenantID, current.KnowledgeBaseID); err != nil {
+			return err
+		}
 		values["storage_size"] = size
 		res := tx.Model(&types.Knowledge{}).
 			Where("tenant_id = ? AND id = ? AND knowledge_base_id = ?", current.TenantID, current.ID, current.KnowledgeBaseID).

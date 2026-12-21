@@ -18,11 +18,25 @@ func (r *knowledgeRepository) UpdateKnowledgeForTransfer(ctx context.Context, be
 		before.TenantID != after.TenantID {
 		return fmt.Errorf("invalid knowledge transfer checkpoint")
 	}
+	// A retried delete may renew its own checkpoint. A late transfer must
+	// never move the document or change its status during cleanup.
+	if before.ParseStatus == types.ParseStatusDeleting &&
+		(after.ParseStatus != types.ParseStatusDeleting || before.KnowledgeBaseID != after.KnowledgeBaseID) {
+		return ErrKnowledgeNotFound
+	}
 	// PostgreSQL persists timestamps at microsecond precision. Keep the returned
 	// checkpoint identical to storage so the next CAS in this task can match it.
 	after.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
 	var storedUpdatedAt time.Time
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := assertKnowledgeBaseActive(tx, before.TenantID, before.KnowledgeBaseID); err != nil {
+			return err
+		}
+		if before.KnowledgeBaseID != after.KnowledgeBaseID {
+			if err := assertKnowledgeBaseActive(tx, after.TenantID, after.KnowledgeBaseID); err != nil {
+				return err
+			}
+		}
 		result := tx.Model(&types.Knowledge{}).
 			Where("id = ? AND tenant_id = ? AND knowledge_base_id = ? AND parse_status = ? AND "+
 				"updated_at = ?",

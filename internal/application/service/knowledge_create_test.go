@@ -11,6 +11,7 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
+	"knowledge-base-core/internal/application/repository"
 	"knowledge-base-core/internal/types"
 	"knowledge-base-core/internal/types/interfaces"
 )
@@ -20,6 +21,7 @@ type createKnowledgeFileRepoStub struct {
 
 	createCalls      int
 	createErr        error
+	lookupErr        error
 	createdKnowledge *types.Knowledge
 }
 
@@ -37,6 +39,13 @@ func (r *createKnowledgeFileRepoStub) CreateKnowledge(ctx context.Context, knowl
 	copied := *knowledge
 	r.createdKnowledge = &copied
 	return r.createErr
+}
+
+func (r *createKnowledgeFileRepoStub) GetKnowledgeByID(context.Context, uint64, string) (*types.Knowledge, error) {
+	if r.lookupErr != nil {
+		return nil, r.lookupErr
+	}
+	return r.createdKnowledge, nil
 }
 
 // GetKnowledgeTags is invoked by setAndAttachKnowledgeTags after create even
@@ -266,35 +275,38 @@ func TestCreateKnowledgeFromImageFallsBackWhenLegacyStorageConfigIsIncomplete(t 
 	require.Equal(t, 1, task.calls)
 }
 
-func TestCreateKnowledgeFromFileDeletesStoredFileWhenCreateFails(t *testing.T) {
+func TestCreateKnowledgeFromFileChecksCommitBeforeDeletingUpload(t *testing.T) {
 	t.Parallel()
 
-	repo := &createKnowledgeFileRepoStub{createErr: errors.New("database unavailable")}
-	fileSvc := &createKnowledgeFileServiceStub{}
-	svc := &knowledgeService{
-		repo:      repo,
-		kbService: &createKnowledgeFileKBServiceStub{kb: &types.KnowledgeBase{ID: "kb-1"}},
-		fileSvc:   fileSvc,
+	for _, tc := range []struct {
+		name      string
+		lookupErr error
+		deletes   int
+	}{
+		{"rolled back", repository.ErrKnowledgeNotFound, 1},
+		{"commit acknowledgement lost", nil, 0},
+		{"outcome unknown", errors.New("read failed"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &createKnowledgeFileRepoStub{createErr: errors.New("database unavailable"), lookupErr: tc.lookupErr}
+			fileSvc := &createKnowledgeFileServiceStub{}
+			svc := &knowledgeService{
+				repo:      repo,
+				kbService: &createKnowledgeFileKBServiceStub{kb: &types.KnowledgeBase{ID: "kb-1"}},
+				fileSvc:   fileSvc,
+			}
+			knowledge, err := svc.CreateKnowledgeFromFile(newCreateKnowledgeFileContext(), "kb-1",
+				newMultipartFileHeader(t, "doc.txt", "hello"), nil, nil, "", nil, "", nil)
+			require.ErrorIs(t, err, repo.createErr)
+			require.Nil(t, knowledge)
+			require.Equal(t, 1, fileSvc.saveCalls)
+			require.Equal(t, 1, repo.createCalls)
+			require.Equal(t, tc.deletes, fileSvc.deleteCalls)
+			if tc.deletes > 0 {
+				require.Equal(t, "stored/"+fileSvc.savedWithKnowledgeID, fileSvc.deletedPath)
+			}
+		})
 	}
-
-	knowledge, err := svc.CreateKnowledgeFromFile(
-		newCreateKnowledgeFileContext(),
-		"kb-1",
-		newMultipartFileHeader(t, "doc.txt", "hello"),
-		nil,
-		nil,
-		"",
-		nil,
-		"",
-		nil,
-	)
-
-	require.EqualError(t, err, "database unavailable")
-	require.Nil(t, knowledge)
-	require.Equal(t, 1, fileSvc.saveCalls)
-	require.Equal(t, 1, repo.createCalls)
-	require.Equal(t, 1, fileSvc.deleteCalls)
-	require.Equal(t, "stored/"+fileSvc.savedWithKnowledgeID, fileSvc.deletedPath)
 }
 
 func TestCreateKnowledgeFromFile_PersistsProcessOverrides(t *testing.T) {

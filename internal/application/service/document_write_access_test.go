@@ -58,9 +58,13 @@ func (r *documentKnowledgeSpy) SetKnowledgeTags(ctx context.Context, id string, 
 	return r.KnowledgeRepository.SetKnowledgeTags(ctx, id, tags)
 }
 
-func (r *documentKnowledgeSpy) DeleteKnowledgeList(ctx context.Context, tenant uint64, ids []string) error {
+func (r *documentKnowledgeSpy) RetirementStore() *repository.SourceOperations {
+	return r.KnowledgeRepository.(retirementStore).RetirementStore()
+}
+
+func (r *documentKnowledgeSpy) DeleteKnowledgeList(ctx context.Context, tenant uint64, ids []string, files map[string][]string) error {
 	r.writes++
-	return r.KnowledgeRepository.DeleteKnowledgeList(ctx, tenant, ids)
+	return r.KnowledgeRepository.DeleteKnowledgeList(ctx, tenant, ids, files)
 }
 
 type documentChunkSpy struct {
@@ -180,6 +184,10 @@ func newDocumentWriteFixture(t *testing.T) *documentWriteFixture {
 	require.NoError(
 		t,
 		db.AutoMigrate(
+			&types.Tenant{},
+			&repository.SourceOperation{},
+			&repository.SourceCleanup{},
+			&types.KnowledgeBase{},
 			&types.Knowledge{},
 			&types.Chunk{},
 			&types.KnowledgeTag{},
@@ -187,11 +195,15 @@ func newDocumentWriteFixture(t *testing.T) *documentWriteFixture {
 			&types.ChunkRevision{},
 		),
 	)
+	require.NoError(t, db.Create(&types.Tenant{ID: 7, Name: "tenant", StorageUsed: 5}).Error)
 	repo := &documentKnowledgeSpy{KnowledgeRepository: repository.NewKnowledgeRepository(db)}
 	chunkRepo := &documentChunkSpy{ChunkRepository: repository.NewChunkRepository(db)}
 	kbs := &documentKBLookup{values: map[string]*types.KnowledgeBase{
 		"kb": {ID: "kb", TenantID: 7}, "other": {ID: "other", TenantID: 7},
 	}}
+	for _, kb := range kbs.values {
+		require.NoError(t, db.Create(kb).Error)
+	}
 	for _, row := range []*types.Knowledge{
 		{
 			ID:              "doc",
@@ -486,7 +498,10 @@ func TestDeleteTaskRetriesAfterPartialCleanupAndAlreadyDeletedRows(t *testing.T)
 	f.files.beforeDelete = func() { _, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc"); require.Error(t, err) }
 	require.NoError(t, f.svc.ProcessKnowledgeListDelete(context.Background(), task))
 	require.Equal(t, []string{"local://doc"}, f.files.deleted)
-	require.Equal(t, []int64{-5}, f.tenants.adjustments)
+	var tenant types.Tenant
+	require.NoError(t, f.db.First(&tenant, 7).Error)
+	require.Zero(t, tenant.StorageUsed)
+	require.Empty(t, f.tenants.adjustments, "usage was already released by the row delete")
 	// A completed task does not need live KB metadata or current user grants.
 	delete(f.kbs.values, "kb")
 	writes, calls := f.repo.writes, f.chunkRepo.writes
