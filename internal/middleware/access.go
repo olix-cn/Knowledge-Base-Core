@@ -11,43 +11,7 @@ import (
 	apperrors "knowledge-base-core/internal/errors"
 	"knowledge-base-core/internal/logger"
 	"knowledge-base-core/internal/types"
-	"knowledge-base-core/internal/types/interfaces"
 )
-
-// access.go centralises the tenant-access checks that previously lived
-// scattered across handlers and the various RBAC middlewares:
-//
-//   - "is the caller an org-level superuser" — used by the role guards
-//     in rbac.go, the X-Tenant-ID branch in auth.go, the tenant
-//     handler's authorizeTenantAccess, and the tenant member handler's
-//     resolveTenantIDFromPath.
-//
-//   - "can the caller access target tenant X" — used by the
-//     X-Tenant-ID branch in auth.go to decide whether to honour the
-//     header. Originally allowed only superusers; now also allows
-//     ordinary multi-tenant members who have an active row in the
-//     target tenant's tenant_members table.
-//
-//   - "must the URL :id match the active tenant" — used by every
-//     tenant-scoped route. Was duplicated in tenant.go (4 callers) and
-//     tenant_member.go (1 caller) before; now lives here as a route
-//     middleware so the route declaration is the single source of
-//     truth.
-//
-// All of these honour cfg.Tenant.EnableCrossTenantAccess: the
-// CanAccessAllTenants attribute on a User row is meaningful only when
-// the cluster-wide flag is on. Reading the attribute alone (without the
-// flag) would let a dormant config grant escalation, which is exactly
-// what bit us during the PR 3 review.
-//
-// Rejections are reported via c.Error(*apperrors.AppError) + c.Abort(),
-// not c.JSON: this keeps the response shape consistent with the
-// {success,error:{code,message,details}} envelope that ErrorHandler
-// renders for the rest of the API. The handler-level checks these
-// guards replaced (authorizeTenantAccess, resolveTenantIDFromPath,
-// ListAllTenants/SearchTenants if-blocks) all used that envelope, so
-// preserving it avoids breaking SDK / frontend consumers that key off
-// `error.code`.
 
 // IsCrossTenantSuperuser reports whether ctx carries a user that is
 // authorised for cross-tenant access at this moment. Both the user
@@ -55,43 +19,6 @@ import (
 // not enough.
 func IsCrossTenantSuperuser(ctx context.Context, cfg *config.Config) bool {
 	return access.IsCrossTenantSuperuser(ctx, cfg)
-}
-
-// IsTenantAccessible reports whether `user` is allowed to operate inside
-// `targetTenantID`. The decision order is:
-//
-//  1. Home tenant (user.TenantID == targetTenantID): always.
-//  2. Cross-tenant superuser: governed by IsCrossTenantSuperuser.
-//  3. Multi-tenant member: an active tenant_members row in the target
-//     tenant grants access (this is what makes cross-tenant browsing
-//     work for non-superusers added via PR 3's member management).
-//
-// Lookup errors are treated as "not a member" — the safest fallback
-// that doesn't expose other tenants on a transient DB hiccup.
-func IsTenantAccessible(
-	ctx context.Context,
-	user *types.User,
-	targetTenantID uint64,
-	memberService interfaces.TenantMemberService,
-	cfg *config.Config,
-) bool {
-	if user == nil || targetTenantID == 0 {
-		return false
-	}
-	if user.TenantID == targetTenantID {
-		return true
-	}
-	if cfg != nil && cfg.Tenant != nil && cfg.Tenant.EnableCrossTenantAccess && user.CanAccessAllTenants {
-		return true
-	}
-	if memberService == nil {
-		return false
-	}
-	m, err := memberService.GetMembership(ctx, user.ID, targetTenantID)
-	if err != nil || m == nil {
-		return false
-	}
-	return m.Status == types.TenantMemberStatusActive
 }
 
 // RequireCrossTenantAccess gates a route on the caller being an

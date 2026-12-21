@@ -31,7 +31,6 @@ func (s *downloadKnowledgeLookup) GetKnowledgeByIDOnly(_ context.Context, id str
 type downloadKBShareStub struct {
 	interfaces.KBShareService
 	permission types.OrgMemberRole
-	source     uint64
 }
 
 func (s *downloadKBShareStub) CheckTenantKBPermission(
@@ -41,10 +40,6 @@ func (s *downloadKBShareStub) CheckTenantKBPermission(
 	_ types.TenantRole,
 ) (types.OrgMemberRole, bool, error) {
 	return s.permission, true, nil
-}
-
-func (s *downloadKBShareStub) GetKBSourceTenant(_ context.Context, _ string) (uint64, error) {
-	return s.source, nil
 }
 
 func newKnowledgeDownloadRouteTestEngine(
@@ -100,7 +95,7 @@ func TestKnowledgeDownloadRejectsReadOnlySharedKB(t *testing.T) {
 		types.TenantRoleContributor,
 		&types.Knowledge{ID: "knowledge-shared", KnowledgeBaseID: "kb-shared", TenantID: 2},
 		&types.KnowledgeBase{ID: "kb-shared", TenantID: 2},
-		&downloadKBShareStub{permission: types.OrgRoleViewer, source: 2},
+		&downloadKBShareStub{permission: types.OrgRoleViewer},
 	)
 
 	rec := httptest.NewRecorder()
@@ -137,7 +132,7 @@ func TestBatchKnowledgeDownloadRejectsReadOnlySharedKB(t *testing.T) {
 		types.TenantRoleContributor,
 		&types.Knowledge{ID: "knowledge-shared", KnowledgeBaseID: "kb-shared", TenantID: 2},
 		&types.KnowledgeBase{ID: "kb-shared", TenantID: 2},
-		&downloadKBShareStub{permission: types.OrgRoleViewer, source: 2},
+		&downloadKBShareStub{permission: types.OrgRoleViewer},
 	)
 
 	rec := httptest.NewRecorder()

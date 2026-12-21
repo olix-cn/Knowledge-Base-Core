@@ -1,36 +1,6 @@
 package handler
 
-import (
-	"net/http"
-	"strings"
-
-	"github.com/gin-gonic/gin"
-	"knowledge-base-core/internal/application/service"
-)
-
-// ListSystemSettingSummaries godoc
-// @Summary 查询系统设置
-// @Description 返回已注册的系统设置及脱敏值，可按完整设置键过滤
-// @Tags System Admin
-// @Produce json
-// @Param key query string false "完整设置键；省略返回所有已注册设置" extensions(x-agent)
-// @Success 200 {array} types.SystemSettingSummary
-
-// @Router /system/admin/settings-summary [get]
-func (h *SystemHandler) ListSystemSettingSummaries(c *gin.Context) {
-	rows, err := h.systemSettingSvc.List(c.Request.Context())
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list system settings"})
-		return
-	}
-	key := strings.TrimSpace(c.Query("key"))
-	result := service.SummarizeSystemSettings(rows, key)
-	if key != "" && len(result) == 0 {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Unknown setting key"})
-		return
-	}
-	c.JSON(http.StatusOK, result)
-}
+import "strings"
 
 // Return categories only. Never echo a substring of an upstream error: it may
 // include credentials, signed URLs or document content. Categories are hints.

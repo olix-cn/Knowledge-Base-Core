@@ -234,109 +234,19 @@ type ResponseType string
 const (
 	// Answer response type
 	ResponseTypeAnswer ResponseType = "answer"
-	// References response type
-	ResponseTypeReferences ResponseType = "references"
 	// Thinking response type (for agent thought process)
 	ResponseTypeThinking ResponseType = "thinking"
-	// ResponseTypeProgress carries a user-visible intermediate update.
-	ResponseTypeProgress ResponseType = "progress"
 	// Tool call response type (for agent tool invocations)
 	ResponseTypeToolCall ResponseType = "tool_call"
-	// Tool result response type (for agent tool results)
-	ResponseTypeToolResult ResponseType = "tool_result"
-	// ResponseTypeInstallOutput carries installer progress without completing a tool.
-	ResponseTypeInstallOutput ResponseType = "install_output"
-	// ResponseTypeCommandOutput updates the pending tool card without completing it.
-	ResponseTypeCommandOutput ResponseType = "command_output"
-	// ResponseTypeWorkStarted is a background work event of shared design §7.
-	// Features emit it through service.BackgroundEventEmitter, which picks the stream.
-	ResponseTypeWorkStarted ResponseType = "work_started"
-	// ResponseTypeWorkEvent is a background work event of shared design §7.
-	// Features emit it through service.BackgroundEventEmitter, which picks the stream.
-	ResponseTypeWorkEvent ResponseType = "work_event"
-	// ResponseTypeWorkFinished is a background work event of shared design §7.
-	// Features emit it through service.BackgroundEventEmitter, which picks the stream.
-	ResponseTypeWorkFinished ResponseType = "work_finished"
 	// Error response type
 	ResponseTypeError ResponseType = "error"
-	// Reflection response type (for agent reflection)
-	ResponseTypeReflection ResponseType = "reflection"
-	// Session title response type
-	ResponseTypeSessionTitle ResponseType = "session_title"
-	// Agent query response type (query received and processing started)
-	ResponseTypeAgentQuery ResponseType = "agent_query"
-	// Complete response type (agent complete)
-	ResponseTypeComplete ResponseType = "complete"
-	// ResponseTypeArtifactsPending is sent while skill/sandbox output is being
-	// copied into persistent storage after the answer has already streamed.
-	// The UI shows a toolbar placeholder until ResponseTypeComplete carries
-	// the file list.
-	ResponseTypeArtifactsPending ResponseType = "artifacts_pending"
-	// ResponseTypeRunSuspended precedes complete when the run ended waiting
-	// on a user prompt; the message stays incomplete until it is answered.
-	ResponseTypeRunSuspended ResponseType = "run_suspended"
-	// ResponseTypeRunResumed opens the stream of a suspended run resumed
-	// after its prompt was answered. Steps saved before the suspension are
-	// not replayed; the client keeps the ones it already shows.
-	ResponseTypeRunResumed ResponseType = "run_resumed"
-	// ToolApprovalRequired: MCP tool marked dangerous — UI must collect user approval before execution continues
-	ResponseTypeToolApprovalRequired ResponseType = "tool_approval_required"
-	// ToolApprovalResolved: user approved/rejected (or timeout); informational for UI replay
-	ResponseTypeToolApprovalResolved ResponseType = "tool_approval_resolved"
-	// ResponseTypeAgentPromptRequired indicates that the agent asks the user something (ask_user);
-	// data carries the prompt kind and its request JSON.
-	ResponseTypeAgentPromptRequired ResponseType = "agent_prompt_required"
-	// ResponseTypeAgentPromptResolved indicates an answered, declined, timed out or canceled prompt.
-	ResponseTypeAgentPromptResolved ResponseType = "agent_prompt_resolved"
-	// MCPOAuthRequired: an OAuth-enabled MCP service was invoked but the user
-	// has not authorized it — UI must surface an "Authorize" prompt and the
-	// agent pauses until authorization completes (or the wait times out).
-	ResponseTypeMCPOAuthRequired ResponseType = "mcp_oauth_required"
-	// MCPOAuthResolved: authorization completed / timed out / canceled;
-	// informational for UI replay.
-	ResponseTypeMCPOAuthResolved ResponseType = "mcp_oauth_resolved"
-	// MemoryRecalled: the long-term memories injected into this answer, so
-	// the UI can show and let the user delete what influenced it.
-	ResponseTypeMemoryRecalled ResponseType = "memory_recalled"
-	// ResponseTypeSteer is the per-run control signal a client POSTs while a
-	// turn is still running. It rides the same StreamManager keyspace as the
-	// stop event but in a dedicated sub-list (AppendSteerEvents/GetSteerEvents)
-	// so it never appears on the user-visible SSE stream. The running engine
-	// drains it at the next round boundary (SteerSink.PollSteer) or, when the
-	// loop has already exited, the run's teardown paths hand it to the next
-	// run — unless the turn was stopped, in which case it is discarded.
-	ResponseTypeSteer ResponseType = "steer"
-	// ResponseTypeUserMessageInjected is emitted on the user-visible stream
-	// right after a steered message was accepted into the running turn: a
-	// user-role DB row has been persisted under the run's request_id and the
-	// text was appended to the agent's message list. The frontend uses it to
-	// move the queued message out of the composer overlay and into the
-	// transcript.
-	ResponseTypeUserMessageInjected ResponseType = "user_message_injected"
-	// ResponseTypeContextCompacted is older conversation summarized away to
-	// fit the context window. Surfaced because it changes what the agent
-	// remembers — an answer that forgets an earlier instruction is otherwise
-	// indistinguishable from the model ignoring it.
-	ResponseTypeContextCompacted ResponseType = "context_compacted"
-	// ResponseTypeInstallPrompt is the instruction a skill install handed to
-	// the installer agent. Only the skill install transcript emits this, and
-	// it emits it first, so replaying the log alone shows what was asked for
-	// — the console does not have to read the durable prompt row to caption
-	// the run.
-	ResponseTypeInstallPrompt ResponseType = "install_prompt"
 )
 
-// StreamResponse stream response
 // FinishReasonIncomplete marks a stream that broke before the provider sent a
 // finish reason (read error, timeout, stall). Whatever content and tool calls
 // were collected are a partial response: callers must not treat them as a
 // completed turn.
 const FinishReasonIncomplete = "incomplete"
-
-// StreamEndedEarlyError is what a consumer reports for an answer that arrived
-// with FinishReasonIncomplete: the stream stopped before the provider said the
-// message was finished, most often because a proxy cut the connection.
-const StreamEndedEarlyError = "the model's response ended before it finished (connection interrupted)"
 
 type StreamResponse struct {
 	ID                  string                 `json:"id"`

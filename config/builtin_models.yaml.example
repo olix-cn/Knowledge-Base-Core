@@ -16,8 +16,7 @@
 # --------------------------------
 # By default the app service in docker-compose.yml loads .env via
 #   env_file:
-#     - path: .env
-#       required: false
+#     - .env
 # so anything you put in .env is auto-passed to the container. There is no
 # need to list each var separately under `environment:`.
 #

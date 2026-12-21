@@ -34,6 +34,11 @@ logs/
 
 cmd/desktop/build/bin/
 /models/
+/tei/
+/tei-images.tar.gz
+/core-images.tar.gz
+/config/builtin_models.yaml
+/config/models.json
 test/data/mswag.txt
 data/files/
 skills-lock.json

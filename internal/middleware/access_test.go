@@ -13,8 +13,8 @@ import (
 	"knowledge-base-core/internal/types"
 )
 
-// access_test.go covers the four exported helpers in access.go:
-// IsCrossTenantSuperuser, IsTenantAccessible, RequireCrossTenantAccess,
+// access_test.go covers the three exported helpers in access.go:
+// IsCrossTenantSuperuser, RequireCrossTenantAccess,
 // RequirePathTenantMatch. The shapes are similar — feature-flag +
 // per-user attribute combinations — so the tests are organised around
 // the truth-table for each helper rather than per-handler scenarios.
@@ -70,53 +70,6 @@ func TestIsCrossTenantSuperuser_NoUserInCtxRejects(t *testing.T) {
 	// (auth.go fast paths) safe to use even before user resolution.
 	if IsCrossTenantSuperuser(context.Background(), cfgCrossTenant(true)) {
 		t.Fatalf("missing user must reject")
-	}
-}
-
-// ---------- IsTenantAccessible ----------
-
-func TestIsTenantAccessible_HomeTenantAlwaysAllows(t *testing.T) {
-	user := &types.User{ID: "u1", TenantID: 1}
-	// Even with no member service and the cross-tenant flag off, a user
-	// reaching their own tenant is fine. Home tenant is the cheapest
-	// fast path.
-	if !IsTenantAccessible(context.Background(), user, 1, nil, cfgCrossTenant(false)) {
-		t.Fatalf("home tenant must allow regardless of other inputs")
-	}
-}
-
-func TestIsTenantAccessible_NilUserRejects(t *testing.T) {
-	if IsTenantAccessible(context.Background(), nil, 1, nil, cfgCrossTenant(true)) {
-		t.Fatalf("nil user must reject (defensive)")
-	}
-}
-
-func TestIsTenantAccessible_ZeroTargetRejects(t *testing.T) {
-	user := &types.User{ID: "u1", TenantID: 1}
-	if IsTenantAccessible(context.Background(), user, 0, nil, cfgCrossTenant(true)) {
-		t.Fatalf("zero target tenant must reject")
-	}
-}
-
-func TestIsTenantAccessible_SuperuserPathRequiresFlag(t *testing.T) {
-	user := &types.User{ID: "u1", TenantID: 1, CanAccessAllTenants: true}
-	// With flag OFF, the superuser attribute alone must NOT grant
-	// cross-tenant access — same revocation rule as
-	// IsCrossTenantSuperuser.
-	if IsTenantAccessible(context.Background(), user, 99, nil, cfgCrossTenant(false)) {
-		t.Fatalf("superuser without cluster flag must reject cross-tenant target")
-	}
-	// With the flag ON, no membership lookup is needed — the user can
-	// reach any tenant.
-	if !IsTenantAccessible(context.Background(), user, 99, nil, cfgCrossTenant(true)) {
-		t.Fatalf("superuser with cluster flag must allow without membership lookup")
-	}
-}
-
-func TestIsTenantAccessible_NilMemberServiceRejectsNonHome(t *testing.T) {
-	user := &types.User{ID: "u1", TenantID: 1}
-	if IsTenantAccessible(context.Background(), user, 99, nil, cfgCrossTenant(false)) {
-		t.Fatalf("no member service + non-home tenant must reject")
 	}
 }
 

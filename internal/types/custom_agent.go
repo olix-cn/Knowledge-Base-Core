@@ -13,61 +13,8 @@ import (
 // UnlimitedMaxIterations is the value stored in older agent configuration.
 const UnlimitedMaxIterations = -1
 
-// BuiltinAgentID constants for built-in agents
-const (
-	// BuiltinQuickAnswerID is the ID for the built-in quick answer (RAG) agent
-	BuiltinQuickAnswerID = "builtin-quick-answer"
-	// BuiltinSmartReasoningID is the ID for the built-in smart reasoning (ReAct) agent
-	BuiltinSmartReasoningID = "builtin-smart-reasoning"
-	// BuiltinDeepResearcherID is the ID for the built-in deep researcher agent
-	BuiltinDeepResearcherID = "builtin-deep-researcher"
-	// BuiltinDataAnalystID is the ID for the built-in data analyst agent
-	BuiltinDataAnalystID = "builtin-data-analyst"
-
-	// BuiltinDocumentAssistantID is the ID for the built-in document assistant agent
-	BuiltinDocumentAssistantID = "builtin-document-assistant"
-	// BuiltinWikiResearcherID is the ID for the built-in wiki researcher agent
-	BuiltinWikiResearcherID = "builtin-wiki-researcher"
-	// BuiltinWikiFixerID is the ID for the built-in wiki fixer agent
-	BuiltinWikiFixerID = "builtin-wiki-fixer"
-	// BuiltinSkillInstallerID is the ID for the built-in skill installer agent
-	BuiltinSkillInstallerID = "builtin-skill-installer"
-	// BuiltinAssistantID is the built-in assistant that manages
-	// Knowledge Base Core itself (documents, parsing, Wiki health) for the signed-in user.
-	BuiltinAssistantID = "builtin-knowledge-base-core-assistant"
-)
-
-// GrantsOperationCatalog reports whether agent may run Knowledge Base Core management
-// operations. Only the built-in assistant does; the ID alone is not enough,
-// since it must come from the built-in registry rather than a stored record.
-func GrantsOperationCatalog(agent *CustomAgent) bool {
-	return agent != nil && agent.IsBuiltin && agent.ID == BuiltinAssistantID
-}
-
-// GrantsProductDocs reports whether agent may read the Knowledge Base Core documentation
-// bundled with the server. The docs are public, so unlike operations this
-// needs no signed-in user; it is still limited to the built-in assistant.
-func GrantsProductDocs(agent *CustomAgent) bool {
-	return agent != nil && agent.IsBuiltin && agent.ID == BuiltinAssistantID
-}
-
-// UsesWorkspaceModelFallback reports whether a built-in agent runs without
-// its own model_id and rerank_model_id. These agents are hidden from agent
-// management, so a user cannot configure them; the run resolves the chat
-// model from its knowledge base or the system KnowledgeQA default, and the
-// rerank model from the workspace.
-func UsesWorkspaceModelFallback(agent *CustomAgent) bool {
-	return agent != nil && agent.IsBuiltin &&
-		(agent.ID == BuiltinWikiFixerID || agent.ID == BuiltinAssistantID)
-}
-
-// RunsInSharedKBWorkspace reports whether a built-in agent opened on one
-// shared knowledge base runs in that KB's source workspace when the caller
-// may edit it, so KB-scoped models and Wiki tools resolve there.
-func RunsInSharedKBWorkspace(agent *CustomAgent) bool {
-	return agent != nil && agent.IsBuiltin &&
-		(agent.ID == BuiltinWikiFixerID || agent.ID == BuiltinAssistantID)
-}
+// BuiltinAssistantID identifies assistant actions in knowledge base activity.
+const BuiltinAssistantID = "builtin-knowledge-base-core-assistant"
 
 // AgentMode constants for agent running mode
 const (
@@ -75,27 +22,6 @@ const (
 	AgentModeQuickAnswer = "quick-answer"
 	// AgentModeSmartReasoning is the ReAct mode for multi-step reasoning
 	AgentModeSmartReasoning = "smart-reasoning"
-)
-
-// AgentType constants for Smart-Reasoning agent presets.
-// These presets bundle a recommended system prompt template,
-// tool allowlist, KB compatibility hint, and other defaults so users
-// don't have to configure everything from scratch.
-// AgentTypeCustom means the user wants full control and we won't
-// auto-fill anything based on the preset.
-const (
-	// AgentTypeRAGQA prefers vector/keyword chunk retrieval on document KBs.
-	AgentTypeRAGQA = "rag-qa"
-	// AgentTypeWikiQA prefers wiki-page navigation on wiki-enabled KBs.
-	AgentTypeWikiQA = "wiki-qa"
-	// AgentTypeHybridRAGWiki orchestrates Wiki + RAG on KBs where both are enabled.
-	AgentTypeHybridRAGWiki = "hybrid-rag-wiki"
-	// AgentTypeDataAnalysis runs SQL / statistics over tabular files (CSV, Excel)
-	// uploaded into the KB. Retrieval semantics (vector/wiki/…) are largely
-	// irrelevant — this type is about data_schema + data_analysis tools.
-	AgentTypeDataAnalysis = "data-analysis"
-	// AgentTypeCustom is the "no preset" option; user-configured end to end.
-	AgentTypeCustom = "custom"
 )
 
 // CustomAgent represents a configurable AI agent (similar to GPTs)
@@ -129,30 +55,6 @@ type CustomAgent struct {
 	// 让前端列表卡片区分「我创建」与「同空间其他成员创建」。不落库，内建 agent / 老数据
 	// 仍可能为空。
 	CreatorName string `yaml:"-" json:"creator_name,omitempty" gorm:"-"`
-}
-
-// maxAgentAvatarLength mirrors the custom_agents.avatar column limit
-// (varchar(64)). See ValidateAvatar for why this is checked at the API
-// boundary instead of being left to the database.
-const maxAgentAvatarLength = 64
-
-// ValidateAvatar rejects an avatar value the DB column cannot store.
-//
-// Without it, an oversized avatar (a data-URI icon, say) reaches postgres
-// unchecked and comes back as a raw driver error — "ERROR: value too long for
-// type character varying(64) (SQLSTATE 22001)" — which is then forwarded to
-// the client as a 500. That is two problems at once: the caller only learns
-// the real limit from a crash, and internal database details leak into a
-// public API. Checking here turns it into an ordinary 400 that names the
-// limit, like the other request validations.
-func (a *CustomAgent) ValidateAvatar() error {
-	if a == nil {
-		return nil
-	}
-	if n := len([]rune(a.Avatar)); n > maxAgentAvatarLength {
-		return fmt.Errorf("avatar must not exceed %d characters, got %d", maxAgentAvatarLength, n)
-	}
-	return nil
 }
 
 // CustomAgentConfig represents the configuration of a custom agent
@@ -538,18 +440,6 @@ func reasoningEffortEnablesThinking(level string) (enabled, known bool) {
 	return false, false
 }
 
-// EnsureCreationDefaults applies new-agent preferences without changing the
-// iteration fallback used when reading existing configurations.
-func (a *CustomAgent) EnsureCreationDefaults() {
-	if a.Config.AgentMode == "" {
-		a.Config.AgentMode = AgentModeSmartReasoning
-	}
-	if a.Config.AgentMode == AgentModeSmartReasoning && a.Config.MaxIterations == 0 {
-		a.Config.MaxIterations = UnlimitedMaxIterations
-	}
-	a.EnsureDefaults()
-}
-
 // EnsureDefaults sets default values for the agent.
 func (a *CustomAgent) EnsureDefaults() {
 	if a == nil {
@@ -647,64 +537,4 @@ func (a *CustomAgent) EnsureDefaults() {
 		enabled := true
 		a.Config.CitationEnabled = &enabled
 	}
-}
-
-// IsAgentMode returns true if this agent uses ReAct agent mode
-func (a *CustomAgent) IsAgentMode() bool {
-	return a.Config.AgentMode == AgentModeSmartReasoning
-}
-
-// SuggestedQuestion 推荐问题
-type SuggestedQuestion struct {
-	// 问题文本
-	Question string `json:"question"`
-	// 来源类型: "agent_config", "faq", "document", "wiki"
-	Source string `json:"source"`
-	// 来源知识库ID（仅 faq/document/wiki 来源时有值）
-	KnowledgeBaseID string `json:"knowledge_base_id,omitempty"`
-	// 来源文档ID（仅 faq/document 来源时有值）
-	KnowledgeID string `json:"knowledge_id,omitempty"`
-}
-
-// BuiltinAgentRegistry provides a registry of all built-in agents.
-// It is initialised empty and populated by LoadBuiltinAgentsConfig from
-// config/builtin_agents.yaml at startup via rebuildRegistryFromConfig.
-var BuiltinAgentRegistry = map[string]func(uint64) *CustomAgent{}
-
-// builtinAgentIDsOrdered defines the fixed display order of built-in agents
-// that are exposed in the user-facing agent list (ListAgents).
-//
-// NOTE: BuiltinWikiFixerID, BuiltinSkillInstallerID and
-// BuiltinAssistantID are intentionally excluded here. They are internal
-// agents opened from a specific surface — the wiki fixer from the Wiki editor,
-// the skill installer from the sandbox-config skill upload flow, the assistant
-// from its global drawer — and should not clutter the tenant's agent picker. They remain
-// fully usable via GetAgentByID because the YAML entries still register them in
-// BuiltinAgentRegistry.
-var builtinAgentIDsOrdered = []string{
-	BuiltinQuickAnswerID,
-	BuiltinSmartReasoningID,
-	BuiltinWikiResearcherID,
-	BuiltinDeepResearcherID,
-	BuiltinDataAnalystID,
-	BuiltinDocumentAssistantID,
-}
-
-// GetBuiltinAgentIDs returns all built-in agent IDs in fixed order
-func GetBuiltinAgentIDs() []string {
-	return builtinAgentIDsOrdered
-}
-
-// IsBuiltinAgentID checks if the given ID is a built-in agent ID
-func IsBuiltinAgentID(id string) bool {
-	_, exists := BuiltinAgentRegistry[id]
-	return exists
-}
-
-// GetBuiltinAgent returns a built-in agent by ID, or nil if not found
-func GetBuiltinAgent(id string, tenantID uint64) *CustomAgent {
-	if factory, exists := BuiltinAgentRegistry[id]; exists {
-		return factory(tenantID)
-	}
-	return nil
 }

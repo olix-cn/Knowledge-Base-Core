@@ -131,11 +131,7 @@ services:
       - KB_CORE_REDIS_NAMESPACE=${KB_CORE_REDIS_NAMESPACE:-}
       # Asynq 客户端 Redis 读写超时（毫秒，默认 500）
       - KB_CORE_REDIS_OP_TIMEOUT_MS=${KB_CORE_REDIS_OP_TIMEOUT_MS:-}
-      # 数据库中 API Key 等敏感字段落盘加密的 AES-256 主密钥（必须为 32 字节）。
-      # 加密范围：tenants.api_key、模型 API key、向量库凭证、web search provider key、
-      # 需重新填写）。生产环境必须显式设置且妥善保管，丢失则所有加密数据不可恢复。
-      # （TENANT_AES_KEY / CRYPTO_MASTER_KEY / CRYPTO_SALT 已废弃：v0.4.0 起加密统一
-      #   改用 SYSTEM_AES_KEY，Go 主应用不再读取这三个变量。）
+      # 落库凭据的加密主密钥须为 32 字节，随数据库备份安全保管。
       - SYSTEM_AES_KEY=${SYSTEM_AES_KEY:-}
       - SYSTEM_SIGNING_KEY=${SYSTEM_SIGNING_KEY:-}
       - SSRF_WHITELIST=${SSRF_WHITELIST:-}
@@ -149,10 +145,8 @@ services:
       # overrides don't clobber it. (postgres is intentionally NOT listed: it
       # is not a user-registerable vector store, and whitelisting the app's own
       # DB host would skip the 5432 port block.)
-      # doris-be: Stream Load follows FE→BE redirects that must receive Basic
-      # credentials on whitelisted BE hosts.
       - SSRF_WHITELIST_EXTRA=${SSRF_WHITELIST_EXTRA:-qdrant,minio}
-      # 仅允许白名单出站（默认关闭）。开启前请把所有需要访问的地址加入白名单，
+      # 仅允许白名单出站（默认关闭）。开启前请把所有需要访问的地址加入白名单。
       - SSRF_DNS_WHITELIST_ONLY=${SSRF_DNS_WHITELIST_ONLY:-}
       - CONCURRENCY_POOL_SIZE=${CONCURRENCY_POOL_SIZE:-5}
       # File size limit (in MB)
@@ -185,9 +179,6 @@ services:
       - KB_CORE_CHUNK_PREVIEW_ENABLED=${KB_CORE_CHUNK_PREVIEW_ENABLED:-true}
       - KB_CORE_AGENT_TOOLS_ENABLED=${KB_CORE_AGENT_TOOLS_ENABLED:-true}
       - APK_MIRROR_ARG=${APK_MIRROR_ARG:-}
-      # 已废弃：解析模式改在数据源编辑页按数据源配置（默认 blocks）。此变量仅在
-      # 数据源未配置 parse_mode 时回退读取并打印弃用警告，后续版本将移除。
-      - FEISHU_DOCX_PARSE_MODE=${FEISHU_DOCX_PARSE_MODE:-}
     depends_on:
       minio:
         condition: service_healthy
@@ -347,7 +338,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   # OpenDataLoader hybrid backend (optional). Default --no-ocr (no EasyOCR/libGL).
-  # Local build only — not published to Docker Hub; use --profile odl-hybrid --build.
+  # Optional: enable only with a matching offline image and model files.
   odl-hybrid:
     build:
       context: .

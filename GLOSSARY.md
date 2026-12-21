@@ -1,6 +1,6 @@
 # Knowledge Base Core
 
-面向业务系统与 Agent 的独立知识库服务限界上下文：按租户保存原件、解析文档、构建索引并返回可引用的检索结果。YHSJ 侧的术语见 [YHSJ 公司与桌面](../yhsj-ai/GLOSSARY.md)。
+面向业务系统与 Agent 的独立知识库服务限界上下文：按租户保存原件、解析文档、构建索引并返回可引用的检索结果。YHSJ 侧的术语见并列仓库的 [YHSJ 公司与桌面](../YHSJ/GLOSSARY.md)。
 
 ## Language（语言）
 

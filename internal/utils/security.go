@@ -1337,8 +1337,8 @@ func parseHostForHint(rawURL string) (string, error) {
 // call to validate a user-supplied URL. It first checks the SSRF_WHITELIST;
 // whitelisted hosts skip the full isSSRFSafeURL check.
 //
-// rawURL may be a full URL ("https://example.com/v1") or a bare host/host:port
-// (for cases like ReconnectDocReader). If a scheme is missing the function
+// rawURL may be a full URL ("https://example.com/v1") or a bare host/host:port.
+// If a scheme is missing the function
 // prepends "https://" before parsing so that net/url can extract the host.
 //
 // Returns nil when the URL is safe, or an error describing the problem.

@@ -2,11 +2,21 @@
 
 **面向业务系统和 Agent 的独立内网知识库服务。**
 
-`HTTP API` · `API Key` · `多租户` · `Docker Compose` · `Kubernetes`
+`HTTP API` · `API Key` · `多租户` · `Docker Compose`
 
-[核心能力](#核心能力) · [快速开始](#快速开始) · [初始化](#初始化) · [入库与检索](#入库与检索) · [接口速查](#接口速查) · [部署与运维](#部署与运维)
+[离线安装](INSTALL.md) · [运维手册](OPERATIONS.md) · [快速开始](#快速开始) · [初始化](#初始化) · [入库与检索](#入库与检索) · [接口速查](#接口速查) · [部署与运维](#部署与运维)
+
+**安装 YHSJ 公司系统时，知识库会一起装好。** 直接使用公司包里的 `INSTALL.md`，无需再执行本页命令。
+
+| 身份 | 从哪里开始 |
+|---|---|
+| 现场安装人员 | [独立知识库离线安装指南](INSTALL.md)：[核对安装包](INSTALL.md#offline) · [同时安装 TEI](INSTALL.md#tei) |
+| 交付和运维人员 | [准备服务器](OPERATIONS.md#host) · [核对离线包](OPERATIONS.md#offline) · [备份与恢复](OPERATIONS.md#backup) |
+| 业务系统接入人员 | [开通服务并检查检索结果](OPERATIONS.md#init) · [作为 YHSJ 外置知识库](OPERATIONS.md#yhsj) |
 
 Knowledge Base Core 负责保存原件、解析文档、构建索引和返回可引用的检索结果。任何支持 HTTP 和自定义请求头的服务端都可以接入。调用方管理终端用户和业务权限，Core 按租户、知识库和 API Key 能力隔离数据。
+
+随包参考：[配置模板](.env.example)、[DocReader](docreader/README.md)、[术语](GLOSSARY.md)、[安全说明](SECURITY.md)。
 
 ## 核心能力
 
@@ -33,30 +43,9 @@ flowchart LR
 
 ## 快速开始
 
-准备 Docker 和支持 `up --wait` 的 Compose。部署完成后，可用 Bash、`curl` 和 `jq` 跟随下面的示例完成首次入库。
-
-```bash
-git clone https://github.com/olix-cn/Knowledge-Base-Core.git
-cd Knowledge-Base-Core
-cp .env.example .env
-```
-
-编辑刚复制的 `.env`（[配置模板](.env.example)），填写以下配置：
-
-| 配置 | 说明 |
-| :--- | :--- |
-| `DB_PASSWORD`、`REDIS_PASSWORD` | 为两个服务分别设置密码。 |
-| `SYSTEM_AES_KEY` | 恰好 32 字节，用于加密持久化凭据。例如用 `openssl rand -hex 16` 生成一个值，并随备份妥善保管。 |
-| `APP_BIND`、`APP_PORT` | 默认 `127.0.0.1:8080`。跨主机调用时绑定调用方可达的内网地址，或通过内部网关访问。 |
-| `KB_CORE_VERSION` | App 和 Docreader 的镜像标签，默认 `0.1.0`。 |
-
-```bash
-docker compose build app docreader
-docker compose up -d --no-build --wait
-curl -fsS http://127.0.0.1:8080/health
-```
-
-默认启动 `app`、`docreader`、`postgres`、`redis`、`qdrant` 和 `minio`。首次部署请更换 `.env` 中的 MinIO 凭据。`/health` 表示进程存活，`/ready` 检查运行依赖。可用 `WITH_ANYDOC=0` 跳过可选的进程内 AnyDoc。
+1. 从 `02-Core` 领取 `kb-core-offline.tar` 和 `kb-core-offline.tar.sha256`。需要在同一台服务器上运行两个检索模型时，另带 `core-tei.tar` 和 `core-tei.tar.sha256`。
+2. 按[离线安装指南](INSTALL.md)核对文件、解压、导入镜像、生成密码并启动。默认启动 `app`、`docreader`、`postgres`、`redis`、`qdrant` 和 `minio`。请妥善保管自动生成的 `.env`。
+3. 看到[两项检查](INSTALL.md#init)都返回 `200` 后，交给业务系统负责人按[初始化和检索](OPERATIONS.md#init)接入。以下接口示例供技术人员在解压目录使用，同一租户只需初始化一次。
 
 ## 初始化
 
@@ -75,18 +64,19 @@ KB_ADMIN_KEY=$(corectl key-create --tenant "$TENANT_ID" --name kb-admin \
   --capabilities manage_kbs | jq -er '.token')
 ```
 
+<a id="first-model"></a>
 ### 2. 配置 Embedding 并创建文档库
 
 下例使用 OpenAI 兼容的 Embedding 接口。将地址、模型名和维度改为实际配置，并将服务凭据注入 `EMBEDDING_API_KEY`。模型地址需要从 **App 容器**可达；使用内网模型服务时，按 [`.env.example`](.env.example) 配置出站白名单。
 
 ```bash
-EMBEDDING_URL=https://embedding.example.internal/v1
-EMBEDDING_MODEL=text-embedding-3-small
-EMBEDDING_DIM=1536
+EMBEDDING_URL=${EMBEDDING_URL:-https://embedding.example.internal/v1}
+EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
+EMBEDDING_DIM=${EMBEDDING_DIM:-1536}
 
 MODEL_ID=$(
   jq -n --arg name "$EMBEDDING_MODEL" --arg url "$EMBEDDING_URL" \
-    --arg key "$EMBEDDING_API_KEY" --argjson dim "$EMBEDDING_DIM" '{
+    --arg key "${EMBEDDING_API_KEY:-}" --argjson dim "$EMBEDDING_DIM" '{
       name: $name, type: "Embedding", source: "remote",
       parameters: {
         provider: "openai", base_url: $url, api_key: $key,
@@ -159,7 +149,8 @@ curl -fsS "$CORE_URL/api/v1/knowledge-search" \
 
 | 用途 | 典型接口 | Key 能力 |
 | :--- | :--- | :--- |
-| 知识库管理 | `POST /knowledge-bases` · `PUT /knowledge-bases/:id` · `DELETE /knowledge-bases/:id/knowledge` | `manage_kbs` |
+| 知识库管理 | `POST /knowledge-bases` · `PUT /knowledge-bases/:id` · `DELETE /knowledge-bases/:id` | `manage_kbs` |
+| 清空库内内容 | `DELETE /knowledge-bases/:id/knowledge` | `manage_kbs` |
 | 列出知识库、查看阶段 | `GET /knowledge-bases` · `GET /knowledge/:id/stages` | `retrieve` |
 | 上传、重解析、取消 | `POST /knowledge-bases/:id/knowledge/file` · `POST /knowledge/:id/reparse` · `POST /knowledge/:id/cancel-parse` | `ingest` |
 | 检索、分块及引用文件 | `POST /knowledge-search` · `GET /chunks/:knowledge_id` · `GET /knowledge-bases/:id/files?file_path=…` | `retrieve` |
@@ -187,10 +178,6 @@ curl -fsS "$CORE_URL/api/v1/knowledge-bases/$KB_ID/token-usage?from=2026-12-01&t
 ### 普通检索与关系查询
 
 `POST /api/v1/knowledge-search`、`POST /api/v1/knowledge-bases/:id/hybrid-search` 和 `search_knowledge` 按配置通过 Qdrant 执行向量和关键词检索，可选重排。开启 Wiki 后，普通检索也不会自动沿页面链接扩展结果。
-
-原版 WeKnora 的知识问答流程在启用 Neo4j 和知识库实体抽取后，可以从问题中识别实体，并把关联分块与普通检索结果合并。独立 Core 的普通检索从未接入这个步骤。裁剪前，调用方可单独请求 `graph-search`，Agent 也可调用 `query_knowledge_graph`。本版已移除这两个入口和独立实体抽取任务，保留 Wiki 关系图。
-
-二期将单独评估工程关系检索。以“哪些设备使用了某型号轴承”为例，先用 Teamcenter 的 BOM、装配关系和零件属性核对使用位置，再与文档检索结果对照，评估正确命中、版本一致性、权限隔离和查询耗时。
 
 ### Wiki 关系图接入
 
@@ -267,9 +254,10 @@ curl -fsS "$CORE_URL/api/v1/operations/$op" -H "X-API-Key: $INGEST_KEY"
 
 ## 部署与运维
 
-- **部署选项** 使用 [Docker Compose](docker-compose.yml) 或 [Helm](helm/README.md)。PostgreSQL 或 SQLite 保存业务数据。Compose 继续使用原数据库镜像，便于沿用已有迁移链。
+- **部署配置：** 使用离线包中的 [Docker Compose 配置](docker-compose.yml) 和配套镜像。默认使用 PostgreSQL 保存业务数据。
 - **访问边界：** API Key 由调用方服务端持有。浏览器客户端通过自己的后端转发；只支持 MCP 的客户端可由适配器调用 HTTP API。平台巡检单独签发 `--platform --capabilities system_runtime_read` 的 Key。
 - **健康与日志：** `/health` 只表示 App HTTP 进程存活，不检查 Docreader、模型或队列。可用平台接口查看任务积压与处理进度；默认访问日志可能包含检索内容片段，应按数据权限管理日志。
+
 ### 存储升级
 
 1. 在旧版本暂停写入并排空队列，包括数据源同步和实体抽取任务。备份关系库、原件、索引和 `SYSTEM_AES_KEY`。历史迁移和旧表保留。

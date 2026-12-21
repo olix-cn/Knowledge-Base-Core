@@ -24,9 +24,6 @@
 **/*.pyc
 
 # Node / 前端
-# 注意:build-ui 用的 context 是 ./frontend,根 .dockerignore 对它无效,
-# 其它镜像(app/docreader/sandbox)的 Dockerfile 都不引用 frontend/,
-# 所以这里可以直接排除整个 frontend/ 目录。
 **/node_modules/
 frontend/
 KB-Core-Chrome-Extension/
@@ -49,6 +46,9 @@ cmd/desktop/build/bin/
 
 # 本地数据 / 模型文件
 /models/
+/tei/
+/tei-images.tar.gz
+/core-images.tar.gz
 data/files/
 data/*.db
 data/*.db-wal
@@ -57,7 +57,10 @@ test/data/mswag.txt
 
 # 敏感文件
 .env
-.env.lite
+.env.*
+!.env.example
+/config/builtin_models.yaml
+/config/models.json
 /compose.registry.yaml
 /values-registry.yaml
 *.pem
@@ -76,6 +79,3 @@ packages/protoc-*.zip
 configure-ollama.sh
 fix-docker.sh
 /scripts/scale_dev_jobs.sh
-
-# 注意:不要排除 docs/ —— 里面的 docs.go / swagger.json 是 Go 代码依赖的 swagger 包
-# 注意:不要用 *.md 通配排除 —— skills/preloaded/**/SKILL.md 会被打进镜像给 agent 用

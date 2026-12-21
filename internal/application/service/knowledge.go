@@ -465,21 +465,6 @@ func (s *knowledgeService) GetRepository() interfaces.KnowledgeRepository {
 	return s.repo
 }
 
-// isKnowledgeDeleting checks if a knowledge entry is being deleted.
-// This is used to prevent async tasks from conflicting with deletion operations.
-func (s *knowledgeService) isKnowledgeDeleting(ctx context.Context, tenantID uint64, knowledgeID string) bool {
-	knowledge, err := s.repo.GetKnowledgeByID(ctx, tenantID, knowledgeID)
-	if err != nil {
-		// If we can't find the knowledge, assume it's deleted
-		logger.Warnf(ctx, "Failed to check knowledge deletion status (assuming deleted): %v", err)
-		return true
-	}
-	if knowledge == nil {
-		return true
-	}
-	return knowledge.ParseStatus == types.ParseStatusDeleting
-}
-
 // Pseudo-statuses isKnowledgeAborted reports when it could not learn the
 // row's state: the worker's context is done, or the read failed. The caller
 // must stop without cleaning up or writing its in-memory row back (a full-row

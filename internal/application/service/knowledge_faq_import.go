@@ -1786,16 +1786,6 @@ func (s *knowledgeService) setRunningFAQImportInfo(ctx context.Context, kbID str
 	return s.redisClient.Set(ctx, key, data, faqImportProgressTTL).Err()
 }
 
-// clearRunningFAQImportTaskID clears the running task ID for a KB
-func (s *knowledgeService) clearRunningFAQImportTaskID(ctx context.Context, kbID string) error {
-	if s.redisClient == nil {
-		s.memFAQRunningImport.Delete(kbID)
-		return nil
-	}
-	key := getFAQImportRunningKey(kbID)
-	return s.redisClient.Del(ctx, key).Err()
-}
-
 func (s *knowledgeService) clearRunningFAQImportInfoIfMatches(ctx context.Context, kbID, taskID, instanceID string, enqueuedAt int64) error {
 	if s.redisClient == nil {
 		if v, ok := s.memFAQRunningImport.Load(kbID); ok {

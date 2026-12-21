@@ -110,16 +110,6 @@ func TestKBCreatorLookup_MissingTenantContext(t *testing.T) {
 	}
 }
 
-// stubAgentService mirrors stubKBService for the agent lookup tests.
-type stubAgentService struct {
-	interfaces.CustomAgentService
-	get func(ctx context.Context, id string) (*types.CustomAgent, error)
-}
-
-func (s *stubAgentService) GetAgentByID(ctx context.Context, id string) (*types.CustomAgent, error) {
-	return s.get(ctx, id)
-}
-
 // PR 5 (#1303) per-KB ownership lookups. The chain helper lives in the
 // service layer; the lookups here are pure adapters that translate the
 // repository sentinels into middleware.ErrResourceNotFound. Tests focus

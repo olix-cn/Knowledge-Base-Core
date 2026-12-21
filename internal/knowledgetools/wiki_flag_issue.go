@@ -112,13 +112,19 @@ func (t *wikiFlagIssueTool) Execute(ctx context.Context, args json.RawMessage) (
 	}
 	suspectedKnowledgeIDs := params.SuspectedKnowledgeIDs
 	if t.scopeEnforced && len(suspectedKnowledgeIDs) > 0 {
-		resolved, scopeErr := resolveWikiSourceDocuments(
-			ctx, suspectedKnowledgeIDs, t.knowledgeService, t.searchTargets, true,
-		)
-		if scopeErr != nil {
-			return &Result{Success: false, Error: "Invalid suspected_knowledge_ids: " + scopeErr.Error()}, nil
+		resolved := make([]string, 0, len(suspectedKnowledgeIDs))
+		for _, ref := range suspectedKnowledgeIDs {
+			id, _ := types.ParseWikiSourceRef(ref)
+			if id == "" {
+				continue
+			}
+			doc, err := authorizeKnowledgeInSearchTargets(ctx, t.searchTargets, id, t.knowledgeService)
+			if err != nil {
+				return &Result{Success: false, Error: "Invalid suspected_knowledge_ids: " + err.Error()}, nil
+			}
+			resolved = append(resolved, doc.ID)
 		}
-		suspectedKnowledgeIDs = wikiSourceKnowledgeIDs(resolved)
+		suspectedKnowledgeIDs = dedupNonEmptyStrings(resolved)
 	}
 
 	issue := &types.WikiPageIssue{

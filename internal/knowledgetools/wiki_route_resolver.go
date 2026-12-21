@@ -43,19 +43,6 @@ func (r *WikiRouteResolver) remember(slug, kbID string) {
 	owners[kbID] = struct{}{}
 }
 
-func (r *WikiRouteResolver) forget(slug, kbID string) {
-	if r == nil || slug == "" || kbID == "" {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	owners := r.bySlug[slug]
-	delete(owners, kbID)
-	if len(owners) == 0 {
-		delete(r.bySlug, slug)
-	}
-}
-
 func (r *WikiRouteResolver) rememberPage(page *types.WikiPage, kbID string) {
 	if r == nil || page == nil || kbID == "" {
 		return
@@ -186,86 +173,9 @@ func resolveUniqueWikiPage(
 	}
 }
 
-// resolveWikiCreateKB selects a creation target only when server-side context
-// is unambiguous: one cached provenance owner or one Wiki KB in scope.
-func resolveWikiCreateKB(
-	slug string,
-	kbIDs []string,
-	routes *WikiRouteResolver,
-	serverHints ...string,
-) (string, error) {
-	scopes := NewWikiScopesFromKBIDs(kbIDs)
-	preferred := routes.scopesForSlug(strings.TrimSpace(slug), scopes)
-	allowed := make(map[string]struct{}, len(scopes))
-	for _, scope := range scopes {
-		allowed[scope.KnowledgeBaseID] = struct{}{}
-	}
-	candidates := make([]string, 0, len(preferred)+len(serverHints))
-	for _, scope := range preferred {
-		candidates = append(candidates, scope.KnowledgeBaseID)
-	}
-	for _, kbID := range serverHints {
-		if _, ok := allowed[kbID]; ok {
-			candidates = append(candidates, kbID)
-		}
-	}
-	candidates = dedupNonEmptyStrings(candidates)
-	if len(candidates) == 1 {
-		return candidates[0], nil
-	}
-	if len(candidates) > 1 {
-		return "", fmt.Errorf(
-			"cannot choose a knowledge base for new wiki page %s: server provenance conflicts across %s",
-			slug, strings.Join(candidates, ", "),
-		)
-	}
-	if len(scopes) == 1 {
-		return scopes[0].KnowledgeBaseID, nil
-	}
-	return "", fmt.Errorf("cannot choose a knowledge base for new wiki page %s from %d allowed scopes", slug, len(scopes))
-}
-
 func firstWikiRoute(routes []*WikiRouteResolver) *WikiRouteResolver {
 	if len(routes) > 0 && routes[0] != nil {
 		return routes[0]
 	}
 	return NewWikiRouteResolver()
-}
-
-func resolveWikiIssue(
-	ctx context.Context,
-	service interfaces.WikiPageService,
-	issueID string,
-	kbIDs []string,
-) (*types.WikiPageIssue, error) {
-	issueID = strings.TrimSpace(issueID)
-	if issueID == "" {
-		return nil, fmt.Errorf("issue_id is required")
-	}
-	var match *types.WikiPageIssue
-	for _, kbID := range dedupNonEmptyStrings(kbIDs) {
-		issues, err := service.ListIssues(ctx, kbID, "", "")
-		if err != nil {
-			return nil, fmt.Errorf("failed to list issues in knowledge base %s: %w", kbID, err)
-		}
-		for _, issue := range issues {
-			if issue == nil || issue.ID != issueID {
-				continue
-			}
-			if issue.KnowledgeBaseID != "" && issue.KnowledgeBaseID != kbID {
-				return nil, fmt.Errorf(
-					"issue_id %s returned knowledge base %s while resolving allowed scope %s",
-					issueID, issue.KnowledgeBaseID, kbID,
-				)
-			}
-			if match != nil {
-				return nil, fmt.Errorf("issue_id %s is ambiguous across current Wiki scopes", issueID)
-			}
-			match = issue
-		}
-	}
-	if match == nil {
-		return nil, fmt.Errorf("issue_id %s is not within the current Wiki scope", issueID)
-	}
-	return match, nil
 }
