@@ -46,6 +46,7 @@ const (
 	ModelUsageBindingASRModel             ModelUsageBinding = "asr_model"
 	ModelUsageBindingWikiSynthesisModel   ModelUsageBinding = "wiki_synthesis_model"
 	ModelUsageBindingAutoTagModel         ModelUsageBinding = "auto_tag_model"
+	ModelUsageBindingProfileModel         ModelUsageBinding = "profile_model"
 )
 
 // ModelUsageResource describes a knowledge base that references a model.

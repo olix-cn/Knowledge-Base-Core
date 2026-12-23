@@ -1,20 +1,16 @@
 # DocReader 文档解析服务
 
-DocReader 接收 Core 的解析请求。独立部署见 [Core 安装手册](../INSTALL.md)；YHSJ 公司栈已经包含此服务。常规部署只需启动相应的 Compose 项目。
+DocReader 负责解析文档，随 Core 的默认 Compose 服务一起启动。部署步骤见 [Core 安装手册](../INSTALL.md)。
 
-| 项目 | 独立 Core | YHSJ 公司服务 |
-|---|---|---|
-| 调用方与解析容器 | `app` → `docreader:50051` | `core` → `core-docreader:50051` |
-| 临时图片共享卷 | `docreader-tmp` | `core-docreader-tmp` |
-| 持久原件 | `minio` | `core-minio` |
-
-双方在容器内共享 `/tmp/docreader`，解析器写入，Core 只读。原件与附件由 Core 管理。默认 gRPC 仅供容器网络使用，主机不需要开放 50051。
+- `app` 通过 gRPC 访问 `docreader:50051`，默认仅使用容器网络，宿主机无需开放 50051 端口。
+- `docreader` 和 `app` 将共享卷 `docreader-tmp` 挂载到 `/tmp/docreader`。DocReader 写入临时图片，`app` 只读。
+- Core 负责持久化原件与附件，默认存入 `minio`。
 
 ## 配置
 
-独立部署时编辑[离线安装时生成的 `.env`](../INSTALL.md#env)，按 [docker-compose.yml](../docker-compose.yml) 中 `docreader.environment` 的显式映射生效。公司栈只传入 `compose.yhsj.yml` 列出的变量。
+在 Core 部署目录中编辑 [`.env`](../INSTALL.md#env)。DocReader 仅接收 [docker-compose.yml](../docker-compose.yml) 中 `docreader.environment` 显式映射的变量。
 
-| 配置 | 独立 Compose 默认值与用途 |
+| 配置 | Compose 默认值与用途 |
 |---|---|
 | `DOCREADER_ADDR`、`DOCREADER_TRANSPORT` | Core 客户端地址 `docreader:50051`、协议 `grpc`。调整端口须同步服务端和探针。 |
 | `DOCREADER_GRPC_PORT`、`DOCREADER_GRPC_MAX_WORKERS` | 服务端口 50051、并发工作线程 4。 |
@@ -31,7 +27,7 @@ DocReader 接收 Core 的解析请求。独立部署见 [Core 安装手册](../I
 
 ## 运维检查
 
-在独立 Core 的部署根目录运行。公司栈请换用公司手册中的 Compose 参数与服务名。
+在 Core 部署根目录运行：
 
 ```bash
 docker compose ps docreader

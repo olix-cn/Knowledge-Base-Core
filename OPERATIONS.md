@@ -1,12 +1,12 @@
 # 独立知识库：离线安装与运维手册
 
-现场人员请看[离线安装步骤](INSTALL.md)。本手册供技术人员准备 Linux 主机、核对离线包、配置接口和管理数据使用。YHSJ 一体化安装自带知识库并自动初始化，请勿在内置实例上重复创建租户。
+现场人员请看[离线安装步骤](INSTALL.md)。本手册供技术人员准备 Linux 主机、核对离线包、配置接口和管理数据使用。
 
 | 任务 | 从这里开始 |
 |---|---|
 | 安装前 | [准备服务器](#host) · [核对离线包](#offline) |
 | 启动前 | [核对配置](#env) · [检查本地镜像](#images) · [同机 TEI](#tei) |
-| 接入业务系统 | [创建租户、模型和验收](#init) · [接入 YHSJ](#yhsj) · [接口速查](README.md#接口速查) |
+| 初始化与接入 | [创建租户与配置模型](#init) · [入库与检索](README.md#入库与检索) · [接口速查](README.md#接口速查) |
 | 维护数据 | [备份与恢复](#backup) · [存储升级](README.md#存储升级) · [问题定位](#help) |
 
 <a id="host"></a>
@@ -14,13 +14,7 @@
 
 使用 Linux x86-64、Bash 和 Docker Compose 单机部署。准备 Docker Engine 和支持 `up --wait --wait-timeout`、`--no-build`、`--pull never` 的 Compose 插件。所有步骤用有 Docker 权限的专用运维账号执行。
 
-**Ubuntu Server 24.04 LTS 标准版（amd64）**：打开交付目录的 `04-Ubuntu-24.04-amd64/安装说明.html`，将同目录的 `docker-tools.tar` 和 `docker-tools.tar.sha256` 放到 `/mnt/delivery`，按说明校验并解压。
-
-- 已有 Docker 或不确定：用部署账号执行 `check`。通过就跳过安装。服务或权限异常请原管理员处理。
-- 全新服务器、没有业务和容器软件：用 `install` 安装 Docker 和工具，核准专用账号后重新登录。
-- Docker 和 Compose 正常，只缺工具：在维护时段用 `tools` 补工具，随后用部署账号执行 `check`。
-
-其他系统需使用匹配的离线依赖包。用实际部署账号核对：
+先用实际部署账号核对以下项目。缺少工具时，请管理员使用与操作系统版本和架构匹配的离线依赖包补齐。已有 Docker 的主机如遇服务或权限异常，先核对服务状态和账号权限，避免重复安装。
 
 ```bash
 docker info
@@ -46,7 +40,7 @@ df -h
 <a id="offline"></a>
 ## 2. 核对离线包
 
-确认校验值来自可信渠道，把 `02-Core` 下对应的文件直接放在 `/mnt/delivery/`。向安装人员说明检索方式、模型服务负责人和安装目录。
+确认校验值来自可信渠道，将下表所需文件直接放在 `/mnt/delivery/`。向安装人员说明检索方式、模型服务负责人和安装目录。
 
 | 用途 | 文件 |
 |---|---|
@@ -93,12 +87,12 @@ done < images.txt
 
 按[同机安装 TEI](INSTALL.md#tei)的第一段命令将 `core-tei.tar` 解压到知识库目录，校验文件并导入镜像。确认 `tei-image.txt` 的镜像类型与交付清单一致。`tei/embedding/` 是 `BAAI/bge-m3`，`tei/reranker/` 是 `BAAI/bge-reranker-v2-m3`，保留全部子目录。
 
-随包的 `compose.core.tei.yml` 已将 App 接入两个模型的内部网络，并把 `tei-embedding`、`tei-reranker` 加入额外白名单。请保留该文件，不要替换成公司端或独立 TEI 的配置。使用 CPU 包时继续执行安装指南的启动和检查命令。
+保留随包的 `compose.core.tei.yml`。它将 App 接入两个模型的内部网络，并把 `tei-embedding`、`tei-reranker` 加入额外白名单。使用 CPU 包时继续执行安装指南的启动和检查命令。
 
 <a id="gpu"></a>
 ### 5.2 GPU 和后续启停
 
-**只有另行领取 GPU 离线包时才启用 GPU。** 先核对驱动、NVIDIA Container Toolkit 和镜像是否匹配目标卡型。在 `.env` 中把 `YHSJ_TEI_GPU_IMAGE` 设为该包 `tei-image.txt` 中的完整镜像名和标签。启动及维护时，在 `-f compose.core.tei.yml` 后追加 `-f compose.tei.gpu.yml`。CPU 包保持原命令。
+**只有另行领取 GPU 离线包时才启用 GPU。** 先核对驱动、NVIDIA Container Toolkit 和镜像是否匹配目标卡型。在随包的 `compose.tei.gpu.yml` 中找到 `image` 字段引用的环境变量名，在 `.env` 中将该变量设为 `tei-image.txt` 记录的完整镜像名和标签。启动及维护时，在 `-f compose.core.tei.yml` 后追加 `-f compose.tei.gpu.yml`。CPU 包保持原命令。
 
 同机 TEI 的完整组合如下。GPU 去掉第二行开头的 `#`。整套服务的 `up`、`stop`、`down` 都使用同一组合；新终端先重新执行。
 
@@ -133,7 +127,7 @@ corectl() { docker compose exec -T app knowledge-base-core "$@"; }
 corectl tenant-list
 ```
 
-若用于 YHSJ 外置服务，直接看[接入 YHSJ](#yhsj)。仅当需要创建新的独立业务空间时执行下方命令。已有租户应复用正确的租户 ID 和服务凭据，避免重复创建。
+仅在需要新建租户时执行下方命令。已有租户请复用对应的租户 ID 和服务凭据，避免重复创建。
 
 ```bash
 TENANT_ID=$(corectl tenant-create --name knowledge-workspace | jq -er '.id')
@@ -177,11 +171,6 @@ jq -n --arg kb "$KB_ID" --arg model "$RERANK_ID" '{
 ```
 
 核对命中来源，查看 `rerank.applied` 和 `rerank.outcome`。`model_error`、`model_unavailable` 或 `no_model` 可能仍返回原召回结果。若无候选，先用关闭重排的查询核对索引。TEI 不提供生成式对话；摘要、问题生成和自动 Wiki 另需配置可用模型。
-
-<a id="yhsj"></a>
-### 6.4 外置 Core 接入 YHSJ
-
-先执行第 6.2 节的第一段命令，定义 `corectl` 和核对租户归属。仅在全新公司需要专用租户时执行 `TENANT_ID=$(corectl tenant-create --name yhsj | jq -er '.id')`。按 YHSJ 运维手册“外置 Core”分能力签发 8 组 Key。确认公司服务、模型和回调地址均可从各自的容器访问。检查公司侧 `/api/yhsj/v1/health/knowledge` 并执行实际入库、检索和原件下载。无需为同一租户重复运行示例建库。
 
 <a id="backup"></a>
 ## 7. 备份、恢复与问题定位

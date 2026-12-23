@@ -229,7 +229,7 @@ func (r *knowledgeBaseRepository) ListModelUsages(
 		Select(
 			"id", "name", "deleted_at", "embedding_model_id", "summary_model_id",
 			"image_processing_config", "vlm_config", "asr_config", "wiki_config", "auto_tag_config",
-			"question_generation_config",
+			"question_generation_config", "profile_config",
 		)
 	if err := query.Order("name ASC, id ASC").Limit(types.ModelUsageListLimit).Find(&rows).Error; err != nil {
 		return nil, err
