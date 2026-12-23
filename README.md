@@ -30,7 +30,6 @@
 | 有源码，可以联网构建镜像 | [从源码启动](#从源码启动) |
 | 收到独立部署离线包 | [离线安装指南](INSTALL.md) · [同机部署向量和重排模型](INSTALL.md#tei) |
 | 使用 Kubernetes | [Helm 部署指南](helm/README.md) |
-| 使用 YHSJ 公司安装包 | 公司包已包含并初始化 Core，按随包指南安装即可。单独部署 Core 时见[外置服务接入](OPERATIONS.md#yhsj) |
 
 ### 直接检索
 
@@ -87,7 +86,7 @@ curl -fsS "$CORE_URL/ready"
 
 ## 系统架构
 
-默认部署包含六个服务。`app` 同时运行 HTTP API 和后台任务，业务系统负责用户界面、会话及回答生成。Core 提供服务端接口，没有独立的员工登录页面。
+默认部署包含六个服务。`app` 同时运行 HTTP API 和后台任务。业务系统通过 API 接入，自行管理用户界面、登录、会话及回答生成。
 
 ```mermaid
 flowchart LR
