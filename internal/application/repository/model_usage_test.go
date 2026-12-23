@@ -97,6 +97,29 @@ func TestQuestionModelUsageBlocksDeletionUntilUnbound(t *testing.T) {
 	require.Empty(t, usages)
 }
 
+func TestProfileModelUsageBlocksDeletionUntilUnbound(t *testing.T) {
+	ctx := context.Background()
+	db := setupModelUsageTestDB(t)
+	repo := NewKnowledgeBaseRepository(db)
+	kb := makeKB(nil)
+	kb.ProfileConfig = &types.KnowledgeBaseProfileConfig{ModelID: "profile-only"}
+	require.NoError(t, db.Create(kb).Error)
+
+	count, err := repo.CountByModelID(ctx, 1, "profile-only")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
+	usages, err := repo.ListModelUsages(ctx, 1, "profile-only")
+	require.NoError(t, err)
+	require.Len(t, usages, 1)
+	require.Equal(t, []types.ModelUsageBinding{types.ModelUsageBindingProfileModel}, usages[0].Bindings)
+
+	kb.ProfileConfig.ModelID = ""
+	require.NoError(t, db.Save(kb).Error)
+	count, err = repo.CountByModelID(ctx, 1, "profile-only")
+	require.NoError(t, err)
+	require.Zero(t, count)
+}
+
 func TestListModelUsages_KnowledgeBase(t *testing.T) {
 	ctx := context.Background()
 	db := setupModelUsageTestDB(t)

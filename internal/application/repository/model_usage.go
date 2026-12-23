@@ -6,7 +6,7 @@ import (
 )
 
 func knowledgeBaseModelUsageBindings(kb *types.KnowledgeBase, modelID string) []types.ModelUsageBinding {
-	bindings := make([]types.ModelUsageBinding, 0, 8)
+	bindings := make([]types.ModelUsageBinding, 0, 9)
 	if kb.EmbeddingModelID == modelID {
 		bindings = append(bindings, types.ModelUsageBindingEmbeddingModel)
 	}
@@ -31,6 +31,9 @@ func knowledgeBaseModelUsageBindings(kb *types.KnowledgeBase, modelID string) []
 	if kb.AutoTagConfig != nil && kb.AutoTagConfig.ModelID == modelID {
 		bindings = append(bindings, types.ModelUsageBindingAutoTagModel)
 	}
+	if kb.ProfileConfig != nil && kb.ProfileConfig.ModelID == modelID {
+		bindings = append(bindings, types.ModelUsageBindingProfileModel)
+	}
 	return bindings
 }
 
@@ -45,8 +48,9 @@ func scopeKnowledgeBasesByModelID(db *gorm.DB, modelID string) *gorm.DB {
 				"asr_config->>'model_id' = ? OR "+
 				"wiki_config->>'synthesis_model_id' = ? OR "+
 				"auto_tag_config->>'model_id' = ? OR "+
+				"profile_config->>'model_id' = ? OR "+
 				"question_generation_config->>'model_id' = ?",
-			modelID, modelID, modelID, modelID, modelID, modelID, modelID, modelID,
+			modelID, modelID, modelID, modelID, modelID, modelID, modelID, modelID, modelID,
 		)
 	}
 	return db.Where(
@@ -56,7 +60,8 @@ func scopeKnowledgeBasesByModelID(db *gorm.DB, modelID string) *gorm.DB {
 			"json_extract(asr_config, '$.model_id') = ? OR "+
 			"json_extract(wiki_config, '$.synthesis_model_id') = ? OR "+
 			"json_extract(auto_tag_config, '$.model_id') = ? OR "+
+			"json_extract(profile_config, '$.model_id') = ? OR "+
 			"json_extract(question_generation_config, '$.model_id') = ?",
-		modelID, modelID, modelID, modelID, modelID, modelID, modelID, modelID,
+		modelID, modelID, modelID, modelID, modelID, modelID, modelID, modelID, modelID,
 	)
 }
