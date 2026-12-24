@@ -75,17 +75,42 @@ func TestScopeHasCapability(t *testing.T) {
 func TestNormalizeAPIKeyCapabilities(t *testing.T) {
 	got := NormalizeAPIKeyCapabilities(StringArray{
 		" Retrieve ",
+		"download",
 		"chat",
+		" CHAT ",
 		"read_agents",
+		"manage_agents",
+		"ingest",
 		"manage_kbs",
 		"message_history",
+		"manage_models",
 		"manage_mcp_services",
+		"manage_channels",
+		"manage_vector_stores",
+		"manage_storage_backends",
+		"manage_web_search",
+		"run_evaluations",
 		"manage_members",
 		"manage_spaces",
+		"manage_tenant_settings",
+		"system_tenants_read",
+		"system_tenants_manage",
+		"system_settings_read",
+		"system_settings_manage",
+		"system_runtime_read",
+		"system_runtime_manage",
+		"system_audit_read",
 		"bogus",
 		"",
 	})
-	want := []string{"retrieve", "chat", "read_agents", "manage_kbs", "message_history", "manage_mcp_services", "manage_members", "manage_spaces"}
+	want := []string{
+		"retrieve", "download", "chat", "read_agents", "manage_agents", "ingest", "manage_kbs",
+		"message_history", "manage_models", "manage_mcp_services", "manage_channels",
+		"manage_vector_stores", "manage_storage_backends", "manage_web_search", "run_evaluations",
+		"manage_members", "manage_spaces", "manage_tenant_settings", "system_tenants_read",
+		"system_tenants_manage", "system_settings_read", "system_settings_manage",
+		"system_runtime_read", "system_runtime_manage", "system_audit_read",
+	}
 	if len(got) != len(want) {
 		t.Fatalf("normalized = %#v, want %#v", got, want)
 	}

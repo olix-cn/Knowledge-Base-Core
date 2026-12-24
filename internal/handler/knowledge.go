@@ -28,6 +28,10 @@ import (
 	secutils "knowledge-base-core/internal/utils"
 )
 
+type galleryUserReader interface {
+	GetUserByID(ctx context.Context, id string) (*types.User, error)
+}
+
 // KnowledgeHandler processes HTTP requests related to knowledge resources
 type KnowledgeHandler struct {
 	cfg               *config.Config
@@ -37,7 +41,7 @@ type KnowledgeHandler struct {
 	agentShareService interfaces.AgentShareService
 	chunkService      interfaces.ChunkService
 	systemSettingSvc  interfaces.SystemSettingService
-	userSvc           interfaces.UserService
+	userSvc           galleryUserReader
 	asynqClient       interfaces.TaskEnqueuer
 	spanRepo          repository.KnowledgeSpanRepository
 	backlog           backlogProbe
@@ -93,7 +97,7 @@ func NewKnowledgeHandler(
 	agentShareService interfaces.AgentShareService,
 	chunkService interfaces.ChunkService,
 	systemSettingSvc interfaces.SystemSettingService,
-	userSvc interfaces.UserService,
+	userSvc galleryUserReader,
 	asynqClient interfaces.TaskEnqueuer,
 	spanRepo repository.KnowledgeSpanRepository,
 	housekeeping *service.HousekeepingService,

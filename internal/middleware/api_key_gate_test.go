@@ -104,6 +104,15 @@ func TestGateFullAccessAndCapabilityPolicies(t *testing.T) {
 	if runGate(t, a, scoped, http.MethodPost, "/api/v1/knowledge-bases/:id/knowledge/file") {
 		t.Fatal("plain scoped key must not write content")
 	}
+	legacyCapabilities := &types.TenantAPIKeyScope{Capabilities: types.StringArray{
+		"chat", "read_agents", "manage_agents", "message_history", "manage_mcp_services",
+		"manage_channels", "manage_web_search", "run_evaluations", "manage_members",
+		"manage_spaces", "system_tenants_read", "system_tenants_manage",
+		"system_settings_read", "system_settings_manage",
+	}}
+	if runGate(t, a, legacyCapabilities, http.MethodPost, "/api/v1/knowledge-bases/:id/knowledge/file") {
+		t.Fatal("unrelated legacy capabilities must not satisfy the ingest policy")
+	}
 	if !runGate(t, a, full, http.MethodPost, "/api/v1/knowledge-bases/:id/knowledge/file") {
 		t.Fatal("full-access key should write content")
 	}

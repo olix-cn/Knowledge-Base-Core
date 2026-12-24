@@ -16,6 +16,30 @@ import (
 	"knowledge-base-core/internal/types/interfaces"
 )
 
+type galleryUsers map[string]*types.User
+
+func (users galleryUsers) GetUserByID(_ context.Context, id string) (*types.User, error) {
+	return users[id], nil
+}
+
+func TestGalleryConfigUsesOnlyTheCurrentUsersPreferences(t *testing.T) {
+	h := &KnowledgeHandler{userSvc: galleryUsers{
+		"reader": {Preferences: types.UserPreferences{Gallery: &types.GalleryUserPrefs{
+			Mode:   types.GalleryModeCustom,
+			Status: map[string]string{"builtin:caption": types.GalleryStatusOn},
+		}}},
+	}}
+	ctx := context.WithValue(context.Background(), types.UserIDContextKey, "reader")
+	got := h.resolveGalleryConfig(ctx, "kb")
+	if got.Mode != types.GalleryModeCustom || got.Status["builtin:caption"] != types.GalleryStatusOn {
+		t.Fatalf("missing gallery preferences: mode=%s status=%v", got.Mode, got.Status)
+	}
+	other := context.WithValue(ctx, types.UserIDContextKey, "other")
+	if got := h.resolveGalleryConfig(other, "kb"); got.Mode != types.GalleryModeAll || got.Status != nil {
+		t.Fatalf("unexpected gallery overrides: mode=%s status=%v", got.Mode, got.Status)
+	}
+}
+
 // stubGalleryChunkService records the knowledge ids one images-listing call
 // received, so tests can assert how the GET cap and the POST body cap differ.
 type stubGalleryChunkService struct {

@@ -15,8 +15,3 @@ func viewerContext() context.Context {
 	ctx := context.Background()
 	return context.WithValue(ctx, types.TenantRoleContextKey, types.TenantRoleViewer)
 }
-
-func ownerContext() context.Context {
-	ctx := context.Background()
-	return context.WithValue(ctx, types.TenantRoleContextKey, types.TenantRoleOwner)
-}

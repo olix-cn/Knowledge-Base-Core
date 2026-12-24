@@ -215,27 +215,6 @@ func shorterOnlyFraction(short, long map[string]struct{}) float64 {
 	return float64(only) / float64(len(short))
 }
 
-func logSearchScoreSample(ctx context.Context, action string, results []*types.SearchResult) {
-	const maxLogRows = 8
-	limit := min(maxLogRows, len(results))
-	for i := 0; i < limit; i++ {
-		r := results[i]
-		pipelineInfo(ctx, "Search", action, map[string]interface{}{
-			"index":      i,
-			"chunk_id":   r.ID,
-			"score":      fmt.Sprintf("%.4f", r.Score),
-			"match_type": r.MatchType,
-		})
-	}
-	if len(results) > limit {
-		pipelineInfo(ctx, "Search", action+"_summary", map[string]interface{}{
-			"total":     len(results),
-			"logged":    limit,
-			"truncated": len(results) - limit,
-		})
-	}
-}
-
 // targetReportsEmbedFailure reports whether an embedding failure for a KB should
 // be recorded as a retrieval error. Wiki-only KBs have no vector or keyword
 // index to degrade into; HybridSearch returns empty without error. When KB metadata

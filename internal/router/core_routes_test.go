@@ -14,6 +14,7 @@ import (
 func TestCoreRoutesKeepKnowledgeAndDropUIHelpers(t *testing.T) {
 	t.Setenv("KB_CORE_AGENT_TOOLS_ENABLED", "true")
 	t.Setenv("KB_CORE_INITIALIZATION_ENABLED", "true")
+	t.Setenv("KB_CORE_CHUNK_PREVIEW_ENABLED", "true")
 	gin.SetMode(gin.TestMode)
 	r := NewRouter(RouterParams{
 		Config:           &config.Config{},
@@ -29,6 +30,9 @@ func TestCoreRoutesKeepKnowledgeAndDropUIHelpers(t *testing.T) {
 		{http.MethodGet, "/api/v1/knowledge-bases/kb/consistency"},
 		{http.MethodGet, "/api/v1/operations/op1"},
 		{http.MethodGet, "/api/v1/system/admin/runtime/metrics"},
+		{http.MethodPost, "/api/v1/chunker/preview"},
+		{http.MethodPost, "/api/v1/initialization/embedding/test"},
+		{http.MethodPost, "/api/v1/initialization/rerank/check"},
 		{http.MethodPost, "/api/v1/knowledge-tools/read_document"},
 		{http.MethodPost, "/api/v1/knowledge-wiki-issues"},
 		{http.MethodPost, "/api/v1/knowledge-bases/kb/knowledge/file"},
@@ -73,10 +77,24 @@ func TestCoreMinimalRoutes(t *testing.T) {
 	r := NewRouter(RouterParams{Config: &config.Config{},
 		FAQHandler: &handler.FAQHandler{}, WikiHandler: &handler.WikiPageHandler{},
 		ModelCredentials: &handler.ModelCredentialsHandler{}, AuditHandler: &handler.AuditLogHandler{}})
-	for path, status := range map[string]int{"/api/v1/knowledge-search": 401, "/api/v1/knowledge-tools/read_document": 404,
-		"/api/v1/initialization/extract/text-relation": 404, "/api/v1/chunker/preview": 404} {
+	for path, status := range map[string]int{
+		"/api/v1/knowledge-search":                     401,
+		"/api/v1/knowledge-tools/read_document":        404,
+		"/api/v1/knowledge-wiki-issues":                404,
+		"/api/v1/initialization/embedding/test":        404,
+		"/api/v1/initialization/rerank/check":          404,
+		"/api/v1/initialization/extract/text-relation": 404,
+		"/api/v1/chunker/preview":                      404,
+	} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, nil))
 		require.Equal(t, status, w.Code, path)
+	}
+}
+
+func TestCoreIntegratedModulesDefaultEnabled(t *testing.T) {
+	for _, name := range []string{"AGENT_TOOLS", "INITIALIZATION", "CHUNK_PREVIEW"} {
+		t.Setenv("KB_CORE_"+name+"_ENABLED", "")
+		require.True(t, ModuleEnabled(name), name+" should default to enabled")
 	}
 }

@@ -23,6 +23,12 @@
 **/__pycache__/
 **/*.pyc
 
+# Legacy Python splitter is retained in source and tests but unused by DocReader gRPC.
+docreader/splitter/splitter.py
+docreader/splitter/header_hook.py
+docreader/utils/split.py
+docreader/tests/test_utils_split.py
+
 # Node / 前端
 **/node_modules/
 frontend/
